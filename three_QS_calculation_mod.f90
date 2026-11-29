@@ -176,7 +176,7 @@ module three_QS_calculation_mod
             integer :: max_iter = 10000
             integer :: iter
             real(dp) :: Q2_cal_err(3), d_neck_cal_err(3)
-            real(dp) :: delta
+            real(dp) :: delta = 1.0e-6_dp
             real(dp) :: J_error(2,2), J_inv(2,2) ! Jacobian matrix and its inverse
 
 
@@ -223,6 +223,14 @@ module three_QS_calculation_mod
                 ! Update sigma1 and sigma2 using the inverse Jacobian
                 this%sigma_i(1) = this%sigma_i(1) - (J_inv(1,1) * Q2_cal_err(1) + J_inv(1,2) * d_neck_cal_err(1))
                 this%sigma_i(2) = this%sigma_i(2) - (J_inv(2,1) * Q2_cal_err(1) + J_inv(2,2) * d_neck_cal_err(1))
+
+                if (iter == max_iter) then
+                    print *, "Warning: Maximum iterations reached in calculate_sigma1_sigma2."
+                end if
+                if (abs(this%sigma_i(2)- this%k_i(1)) < epsilon .or. abs(this%sigma_i(2)- this%k_i(2)) < epsilon) then
+                    print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration."
+                    exit
+                end if
             end do
 
 
@@ -267,7 +275,7 @@ module three_QS_calculation_mod
             q = k_i(2)*k_i(3)/(k_i(2)-k_i(3))
 
             ! Solve the quadratic equation for l_i(3)
-            ! The equation is of the form: (p-q)*l_i(3)^2 + 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
+            ! The equation is of the form: (p-q)*l_i(3)^2 - 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
             call solve_two_power_equation(p-q, -2.0_dp*(l_i(1)*p - l_i(2)*q), &
             p*l_i(1)**2 - q*l_i(2)**2&
             + a_i(1)**2 - a_i(2)**2, solution1, solution2)
@@ -290,6 +298,15 @@ module three_QS_calculation_mod
             z_i(1) = (l_i(1)*k_i(1) - l_i(3)*k_i(3)) / (k_i(1) - k_i(3))
             z_i(2) = (l_i(2)*k_i(2) - l_i(3)*k_i(3)) / (k_i(2) - k_i(3))
 
+            if (z_i(1) < l_i(1) - sqrt(c_i_2(1)) .or. z_i(1) > l_i(1) + sqrt(c_i_2(1))) then
+                print *, "Warning: z_i(1) is out of bounds for the first quadratic surface."
+                stop
+            end if
+            if (z_i(2) < l_i(2) - sqrt(c_i_2(2)) .or. z_i(2) > l_i(2) + sqrt(c_i_2(2))) then
+                print *, "Warning: z_i(2) is out of bounds for the second quadratic surface."
+                stop
+            end if
+
             ! Scale the parameters to match the volume of the nucleus
             volume = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_V)*pi
             s = (nucleus%volume / volume)**(1.0_dp/3.0_dp)
@@ -310,7 +327,7 @@ module three_QS_calculation_mod
             z_i(:) = z_i(:) - z_cm
 
             ! calculate Q2 and d_neck
-            d_neck_cal = a_i(3)
+            d_neck_cal = 2.0_dp * a_i(3)
             Q2_cal = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_Q2)*pi&
             *4.0_dp*3.0_dp*nucleus%Z/(4*pi*nucleus%R_a**3)
             Q2_cal = Q2_cal * (94.0_dp/nucleus%Z)*(240.0_dp/nucleus%A)**(2.0_dp/3.0_dp)
