@@ -212,8 +212,8 @@ module three_QS_calculation_mod
                 ! invert the Jacobian matrix
                 delta = J_error(1,1)*J_error(2,2) - J_error(1,2)*J_error(2,1)
                 if (abs(delta) < epsilon) then
-                    print *, "Jacobian matrix is singular. Stopping iteration."
-                    exit
+                    print *, "Jacobian matrix is singular. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    return
                 end if
                 J_inv(1,1) = J_error(2,2) / delta
                 J_inv(1,2) = -J_error(1,2) / delta
@@ -226,10 +226,11 @@ module three_QS_calculation_mod
 
                 if (iter == max_iter) then
                     print *, "Warning: Maximum iterations reached in calculate_sigma1_sigma2."
+                    return
                 end if
                 if (abs(this%sigma_i(2)- this%k_i(1)) < epsilon .or. abs(this%sigma_i(2)- this%k_i(2)) < epsilon) then
-                    print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration."
-                    exit
+                    print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    return
                 end if
             end do
 
@@ -286,7 +287,7 @@ module three_QS_calculation_mod
                 l_i(3) = solution2
             else
                 print *, "Error: No valid solution for l_i(3). This parametr set may not be physically meaningful."
-                stop
+                return
             end if
 
             ! update a_i(3), z_i(1), z_i(2)
@@ -294,17 +295,18 @@ module three_QS_calculation_mod
             a3_check = sqrt(a_i(2)**2 + q * (l_i(2) - l_i(3))**2)
             if (abs(a_i(3) - a3_check) > epsilon) then
                 print *, "Warning: a_i(3) and a3_check do not match within tolerance."
+                return
             end if
             z_i(1) = (l_i(1)*k_i(1) - l_i(3)*k_i(3)) / (k_i(1) - k_i(3))
             z_i(2) = (l_i(2)*k_i(2) - l_i(3)*k_i(3)) / (k_i(2) - k_i(3))
 
             if (z_i(1) < l_i(1) - sqrt(c_i_2(1)) .or. z_i(1) > l_i(1) + sqrt(c_i_2(1))) then
                 print *, "Warning: z_i(1) is out of bounds for the first quadratic surface."
-                stop
+                return
             end if
             if (z_i(2) < l_i(2) - sqrt(c_i_2(2)) .or. z_i(2) > l_i(2) + sqrt(c_i_2(2))) then
                 print *, "Warning: z_i(2) is out of bounds for the second quadratic surface."
-                stop
+                return
             end if
 
             ! Scale the parameters to match the volume of the nucleus
@@ -319,6 +321,7 @@ module three_QS_calculation_mod
             volume = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_V)*pi
             if (abs(volume - nucleus%volume) / nucleus%volume > epsilon) then
                 print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
+                return
             end if
 
             ! calculate z_cm and adjust l_i(3), z_i(1), z_i(2) to ensure center of mass is at z=0

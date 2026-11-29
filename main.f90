@@ -57,6 +57,7 @@ program main
     use constant_mod, only: pi
     use nucleus_mod, only: nucleus_property
     use grid_mod, only: grid_type
+    use three_QS_calculation_mod, only: three_QS_calculation
     use shape_mod, only: epsilon_shape, epsilon_shape_from
     use frldm_mod, only: frldm_variables, M_H, M_n
     use micro_constant_mod, only: microscopic_variables
