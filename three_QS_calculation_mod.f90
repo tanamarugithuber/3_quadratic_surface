@@ -127,6 +127,8 @@ module three_QS_calculation_mod
             class(three_QS_calculation), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
             real(dp), intent(in) :: Q2, d_neck, alpha_g, eps_f1, eps_f2
+            integer :: error_code
+            error_code = 0
             this%Q2 = Q2
             this%d_neck = d_neck
             this%alpha_g = alpha_g
@@ -135,7 +137,11 @@ module three_QS_calculation_mod
 
             ! Calculate the parameters of three quadratic surfaces based on the nucleus properties
             call this%calculate_easily_determine_parameters()
-            call this%calculate_sigma1_sigma2(nucleus)
+            call this%calculate_sigma1_sigma2(nucleus,error_code)
+            if (error_code /= 0) then
+                print *, "Error occurred in calculate_sigma1_sigma2. It may indicate that the parametr set is not physically meaningful."
+                return
+            end if
 
         end subroutine calculate_three_QS_parameters
 
@@ -168,10 +174,12 @@ module three_QS_calculation_mod
         end subroutine calculate_easily_determine_parameters
 
 
-        subroutine calculate_sigma1_sigma2(this, nucleus)
+
+        subroutine calculate_sigma1_sigma2(this, nucleus, error_code)
             implicit none
             class(three_QS_calculation), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
+            integer, intent(out) :: error_code
             real(dp) :: epsilon = 1.0e-6_dp
             integer :: max_iter = 10000
             integer :: iter
@@ -188,17 +196,17 @@ module three_QS_calculation_mod
                 ! This is a placeholder for the actual implementation
                 ! Update this%sigma_i(1) and this%sigma_i(2) based on the Newton method
                 call this%calculate_Q2_d_neck(nucleus, this%sigma_i(1), &
-                this%sigma_i(2), Q2_cal_err(1), d_neck_cal_err(1))
+                this%sigma_i(2), Q2_cal_err(1), d_neck_cal_err(1), error_code)
 
                 if (abs(Q2_cal_err(1)) < epsilon .and. abs(d_neck_cal_err(1)) < epsilon) then
                     exit
                 end if
 
                 call this%calculate_Q2_d_neck(nucleus, this%sigma_i(1) + epsilon, &
-                this%sigma_i(2), Q2_cal_err(2), d_neck_cal_err(2))
+                this%sigma_i(2), Q2_cal_err(2), d_neck_cal_err(2), error_code)
 
                 call this%calculate_Q2_d_neck(nucleus, this%sigma_i(1), &
-                this%sigma_i(2) + epsilon, Q2_cal_err(3), d_neck_cal_err(3))
+                this%sigma_i(2) + epsilon, Q2_cal_err(3), d_neck_cal_err(3),error_code)
 
                 ! Compute the inverse of the Jacobian matrix
                 ! This is a placeholder for the actual implementation
@@ -213,6 +221,7 @@ module three_QS_calculation_mod
                 delta = J_error(1,1)*J_error(2,2) - J_error(1,2)*J_error(2,1)
                 if (abs(delta) < epsilon) then
                     print *, "Jacobian matrix is singular. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    error_code = error_code + 1
                     return
                 end if
                 J_inv(1,1) = J_error(2,2) / delta
@@ -226,10 +235,16 @@ module three_QS_calculation_mod
 
                 if (iter == max_iter) then
                     print *, "Warning: Maximum iterations reached in calculate_sigma1_sigma2."
+                    error_code = error_code + 1
                     return
                 end if
                 if (abs(this%sigma_i(2)- this%k_i(1)) < epsilon .or. abs(this%sigma_i(2)- this%k_i(2)) < epsilon) then
                     print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    error_code = error_code + 1
+                    return
+                end if
+                if (error_code /= 0) then
+                    print *, "Error occurred in calculate_Q2_d_neck. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
                     return
                 end if
             end do
@@ -237,10 +252,11 @@ module three_QS_calculation_mod
 
         end subroutine calculate_sigma1_sigma2
 
-        subroutine calculate_Q2_d_neck(this, nucleus,sigma1,sigma2, Q2_err, d_neck_err)
+        subroutine calculate_Q2_d_neck(this, nucleus,sigma1,sigma2, Q2_err, d_neck_err,error_code)
             implicit none
             class(three_QS_calculation), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
+            integer, intent(inout) :: error_code
             real(dp), intent(in) :: sigma1, sigma2
             real(dp), intent(out) :: Q2_err, d_neck_err
             real(dp) :: Q2_cal, d_neck_cal
@@ -279,7 +295,7 @@ module three_QS_calculation_mod
             ! The equation is of the form: (p-q)*l_i(3)^2 - 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
             call solve_two_power_equation(p-q, -2.0_dp*(l_i(1)*p - l_i(2)*q), &
             p*l_i(1)**2 - q*l_i(2)**2&
-            + a_i(1)**2 - a_i(2)**2, solution1, solution2)
+            + a_i(1)**2 - a_i(2)**2, solution1, solution2, error_code)
 
             if (l_i(1) < solution1 .and. solution1 < l_i(2)) then
                 l_i(3) = solution1
@@ -287,6 +303,7 @@ module three_QS_calculation_mod
                 l_i(3) = solution2
             else
                 print *, "Error: No valid solution for l_i(3). This parametr set may not be physically meaningful."
+                error_code = error_code + 1
                 return
             end if
 
@@ -295,6 +312,7 @@ module three_QS_calculation_mod
             a3_check = sqrt(a_i(2)**2 + q * (l_i(2) - l_i(3))**2)
             if (abs(a_i(3) - a3_check) > epsilon) then
                 print *, "Warning: a_i(3) and a3_check do not match within tolerance."
+                error_code = error_code + 1
                 return
             end if
             z_i(1) = (l_i(1)*k_i(1) - l_i(3)*k_i(3)) / (k_i(1) - k_i(3))
@@ -302,10 +320,12 @@ module three_QS_calculation_mod
 
             if (z_i(1) < l_i(1) - sqrt(c_i_2(1)) .or. z_i(1) > l_i(1) + sqrt(c_i_2(1))) then
                 print *, "Warning: z_i(1) is out of bounds for the first quadratic surface."
+                error_code = error_code + 1
                 return
             end if
             if (z_i(2) < l_i(2) - sqrt(c_i_2(2)) .or. z_i(2) > l_i(2) + sqrt(c_i_2(2))) then
                 print *, "Warning: z_i(2) is out of bounds for the second quadratic surface."
+                error_code = error_code + 1
                 return
             end if
 
@@ -321,6 +341,7 @@ module three_QS_calculation_mod
             volume = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_V)*pi
             if (abs(volume - nucleus%volume) / nucleus%volume > epsilon) then
                 print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
+                error_code = error_code + 1
                 return
             end if
 
@@ -349,22 +370,26 @@ module three_QS_calculation_mod
             end if
             
             ! Calculate the errors in Q2 and d_neck
+            error_code = 0
             Q2_err = (Q2_cal - this%Q2)/nucleus%R0**2
             d_neck_err = (d_neck_cal - this%d_neck)/nucleus%R0
 
         end subroutine calculate_Q2_d_neck
 
 
-        subroutine solve_two_power_equation(a, b, c, root1, root2)
+
+        subroutine solve_two_power_equation(a, b, c, root1, root2, error_code)
             implicit none
             real(dp), intent(in) :: a, b, c
             real(dp), intent(out) :: root1, root2
+            integer, intent(inout) :: error_code
             real(dp) :: discriminant
 
             if ( a == 0.0_dp ) then
                 if ( b == 0.0_dp ) then
                     print *, "Error: Both a and b are zero. No solution."
-                    stop
+                    error_code = error_code + 1
+                    return
                 else
                     root1 = -c / b
                     root2 = root1
@@ -375,7 +400,8 @@ module three_QS_calculation_mod
             discriminant = b**2 - 4.0_dp*a*c
             if (discriminant < 0.0_dp) then
                 print *, "Error: Discriminant is negative. No real roots."
-                stop
+                error_code = error_code + 1
+                return
             end if
 
             ! Solve the quadratic equation ax^2 + bx + c = 0
