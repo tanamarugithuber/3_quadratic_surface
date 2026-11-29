@@ -122,12 +122,12 @@ module three_QS_calculation_mod
         !---------------------------------------------------------------------------
         ! Subroutine to calculate the parameters of three quadratic surfaces
         !---------------------------------------------------------------------------
-        subroutine calculate_three_QS_parameters(this, Q2, d_neck, alpha_g, eps_f1, eps_f2, nucleus)
+        subroutine calculate_three_QS_parameters(this, Q2, d_neck, alpha_g, eps_f1, eps_f2, nucleus, error_code)
             implicit none
             class(three_QS_calculation), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
             real(dp), intent(in) :: Q2, d_neck, alpha_g, eps_f1, eps_f2
-            integer :: error_code
+            integer, intent(inout) :: error_code
             error_code = 0
             this%Q2 = Q2
             this%d_neck = d_neck
