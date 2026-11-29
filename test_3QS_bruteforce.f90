@@ -1,7 +1,7 @@
 ! test_3QS_bruteforce.f90
 ! Checks three_QS_calculation_mod against brute-force Simpson integration of rho^2(z):
 ! volume, z_cm, Q2, continuity of rho^2 and d(rho^2)/dz at z1, z2, alpha_g, and rho^2 >= 0.
-! Build: gfortran -ffree-line-length-none constant_mod.f90 nucleus_mod.f90 three_QS_calculation_mod.f90 test_3QS_bruteforce.f90 -o test_3QS.exe
+! Build: gfortran constant_mod.f90 nucleus_mod.f90 three_QS_calculation_mod.f90 test_3QS_bruteforce.f90 -o test_3QS.exe
 program drv
   use iso_fortran_env, only: dp=>real64
   use constant_mod, only: pi
