@@ -63,6 +63,7 @@ module shape_mod
     ! は eval だけを使うので, どの形状にも共通に使える.
     use iso_fortran_env, only: real64
     use constant_mod, only: pi
+    use nucleus_mod, only: nucleus_property
     implicit none
     private
 

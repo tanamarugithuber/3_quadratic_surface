@@ -1,0 +1,266 @@
+module three_QS_calculation_mod
+    !---------------------------------------------------------------------------
+    ! 3_quadratic_surface/three_QS_calculation_mod.f90
+    ! This is a module for calculating the parameters of three quadratic surfaces.
+    !---------------------------------------------------------------------------
+    use iso_fortran_env, only: dp => real64
+    use constant_mod, only: pi, hbar_c, m_nucleon
+    use nucleus_mod, only: nucleus_property
+    implicit none
+    private
+
+    type, public :: three_QS_calculation
+        !---------------------------
+        ! Parameters for three quadratic surfaces
+        !---------------------------
+        real(dp) :: a_i(3) = 0.0_dp  ! a_i^2
+        real(dp) :: c_i_2(3) = 0.0_dp  ! c_i^2
+        real(dp) :: alpha_i(3) = 0.0_dp  ! alpha_i
+        real(dp) :: sigma_i(3) = 0.0_dp  ! sigma_i
+        real(dp) :: l_i(3) = 0.0_dp  ! l_i
+        real(dp) :: z_i(2) = 0.0_dp  ! z_i
+        real(dp) :: z_cm = 0.0_dp  ! center of mass along z-axis
+
+        real(dp) :: k_i(3) = 0.0_dp  ! k_i
+        real(dp) :: sigma_1t = 0.0_dp  ! sigma_1t
+        real(dp) :: volume = 0.0_dp  ! volume of the nucleus
+        real(dp) :: u = 1.0_dp  ! scaling factor for the quadratic surfaces
+
+        !---------------------------
+        ! input Parametrs 
+        !---------------------------
+        real(dp) :: eps_f1 = 0.0_dp  ! epsilon_f1
+        real(dp) :: eps_f2 = 0.0_dp  ! epsilon_f2
+        real(dp) :: Q2 = 0.0_dp  ! quadrupole moment
+        real(dp) :: d_neck = 0.0_dp  ! neck thickness
+        real(dp) :: alpha_g = 0.0_dp  ! alpha_g
+
+        contains
+        procedure :: calculate_three_QS_parameters
+        procedure :: calculate_volume_Q2_zcm
+        procedure :: calculate_easily_determine_parameters
+        procedure :: Newton_method
+        procedure :: calculate_sigma1_sigma2
+
+    end type three_QS_calculation
+
+    contains
+
+        !---------------------------------------------------------------------------
+        ! Subroutine to calculate the parameters of three quadratic surfaces
+        !---------------------------------------------------------------------------
+        subroutine calculate_three_QS_parameters(this, Q2, d_neck, alpha_g, eps_f1, eps_f2, nucleus)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            type(nucleus_property), intent(in) :: nucleus
+            real(dp), intent(in) :: Q2, d_neck, alpha_g, eps_f1, eps_f2
+            this%Q2 = Q2
+            this%d_neck = d_neck
+            this%alpha_g = alpha_g
+            this%eps_f1 = eps_f1
+            this%eps_f2 = eps_f2
+
+            ! Calculate the parameters of three quadratic surfaces based on the nucleus properties
+            call this%calculate_easily_determine_parameters()
+
+        end subroutine calculate_three_QS_parameters
+
+        subroutine calculate_easily_determine_parameters(this)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            real(dp) :: agp1, agm1, s3pa3,s3ma3
+            real(dp) :: denom, numer, denom2, numer2
+            this%k_i(1) = ((3.0_dp - 2.0_dp * this%eps_f1) / (3.0_dp + this%eps_f1))**2
+            this%k_i(2) = ((3.0_dp - 2.0_dp * this%eps_f2) / (3.0_dp + this%eps_f2))**2
+            this%alpha_i(3) = this%k_i(1) - this%k_i(2)
+            this%sigma_i(3) = 0.5_dp * (this%k_i(1) + this%k_i(2))
+
+            ! calculate alpha2
+            agp1 = this%alpha_g + 1.0_dp
+            agm1 = this%alpha_g - 1.0_dp
+            s3pa3 = 2.0_dp*this%sigma_i(3) + this%alpha_i(3)
+            s3ma3 = 2.0_dp*this%sigma_i(3) - this%alpha_i(3)
+            denom = (agp1**2 * s3pa3/ (agm1**2 * s3ma3))**(1.0_dp/3.0_dp) + 1.0_dp
+            numer = denom - 2.0_dp
+            this%alpha_i(2) = 2.0_dp * numer / denom
+
+            ! calculate sigma_1t
+            denom2 = this%alpha_i(2)*this%alpha_i(3) + 2.0_dp*this%alpha_i(2)*this%sigma_i(3) &
+            - 2.0_dp*this%alpha_i(3) - 4.0_dp*this%sigma_i(3)
+            numer2 = denom2 - 4.0_dp*this%alpha_i(2)*this%sigma_i(3) + 4.0_dp*this%alpha_i(3)
+            numer = sqrt(numer2 / denom2) + 1.0_dp
+            denom = sqrt((this%alpha_i(3) - 2.0_dp*this%sigma_i(3))/(this%alpha_i(2) - 2.0_dp))
+            this%sigma_1t = 0.5_dp * numer/ denom
+        end subroutine calculate_easily_determine_parameters
+
+        subroutine calculate_volume_Q2_zcm(this)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            real(dp) :: z_1, z_2, z_3, z_4
+
+            z_1 = this%l_i(1) - sqrt(this%c_i_2(1))
+            z_2 = this%z_i(1)
+            z_3 = this%z_i(2)
+            z_4 = this%l_i(2) + sqrt(this%c_i_2(2))
+            this%volume = F_rho(this, 1, z_2) - F_rho(this, 1, z_1) + &
+                          F_rho(this, 2, z_3) - F_rho(this, 2, z_2) + &
+                          F_rho(this, 3, z_4) - F_rho(this, 3, z_3)
+            
+        end subroutine calculate_volume_Q2_zcm
+
+        function F_rho(this, i, z)
+                implicit none
+                class(three_QS_calculation), intent(in) :: this
+                integer, intent(in) :: i
+                real(dp), intent(in) :: z
+                real(dp) :: F_rho
+
+                
+                F_rho = this%a_i(i)**2 * z - this%k_i(i) * (z - this%l_i(i))**3/3.0_dp
+        end function F_rho
+
+        function F_z_rho(this, i, z)
+                implicit none
+                class(three_QS_calculation), intent(in) :: this
+                integer, intent(in) :: i
+                real(dp), intent(in) :: z
+                real(dp) :: F_z_rho
+
+                
+                F_z_rho = this%a_i(i)**2 * z**2/2.0_dp + this%k_i(i) * (z - this%l_i(i))**4/4.0_dp
+        end function F_z_rho
+
+
+
+        subroutine Newton_method(this)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+
+            ! Perform the Newton method to solve for the parameters
+            ! This is a placeholder for the actual implementation
+
+        end subroutine Newton_method
+
+        subroutine calculate_sigma1_sigma2(this, nucleus)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            type(nucleus_property), intent(in) :: nucleus
+            real(dp) :: epsilon = 1.0e-6_dp
+            integer :: max_iter = 10000
+            integer :: iter
+            real(dp) :: p, q, solution1, solution2, a3_check
+            real(dp) :: s ! scaling factor for u
+
+            ! Calculate sigma1 and sigma2 based on the parameters of the three quadratic surfaces
+            ! This is a placeholder for the actual implementation
+            this%sigma_i(1) = this%sigma_1t  ! Placeholder value for sigma1
+            this%sigma_i(2) = -0.5_dp
+            do iter = 1, max_iter
+                ! This is a placeholder for the actual implementation
+                ! Update this%sigma_i(1) and this%sigma_i(2) based on the Newton method
+                s = 1.0_dp
+
+                ! Initialize parameters for the Newton method
+                this%u = 1.0_dp
+                this%alpha_i(1) = 0.0_dp
+                this%k_i(3) = this%sigma_i(3) 
+                this%a_i(1) = this%u * sqrt(this%alpha_i(2)*0.5_dp+1.0_dp)
+                this%a_i(2) = this%u * sqrt(1.0_dp- this%alpha_i(2)*0.5_dp)
+                this%l_i(1) = this%u * ( this%alpha_i(1) - 0.5_dp*this%sigma_i(1))
+                this%l_i(2) = this%u * ( this%alpha_i(1) + 0.5_dp*this%sigma_i(1))
+                this%c_i_2(1) = this%a_i(1)**2/ this%k_i(1) 
+                this%c_i_2(2) = this%a_i(2)**2/ this%k_i(2)
+                p = this%k_i(1)*this%k_i(3)/(this%k_i(1)-this%k_i(3))
+                q = this%k_i(2)*this%k_i(3)/(this%k_i(2)-this%k_i(3))
+
+                ! Solve the quadratic equation for l_i(3)
+                ! The equation is of the form: (p-q)*l_i(3)^2 + 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
+                call solve_two_power_equation(p-q, 2.0_dp*(this%l_i(1)*p - this%l_i(2)*q), &
+                p*this%l_i(1)**2 - q*this%l_i(2)**2&
+                + this%a_i(1)**2 - this%a_i(2)**2, solution1, solution2)
+
+                if (this%l_i(1) < solution1 .and. solution1 < this%l_i(2)) then
+                    this%l_i(3) = solution1
+                else if (this%l_i(1) < solution2 .and. solution2 < this%l_i(2)) then
+                    this%l_i(3) = solution2
+                else
+                    print *, "Error: No valid solution for l_i(3). This parametr set may not be physically meaningful."
+                    stop
+                end if
+
+                ! update a_i(3), z_i(1), z_i(2)
+                this%a_i(3) = sqrt(this%a_i(1)**2 + p * (this%l_i(1) - this%l_i(3))**2)
+                a3_check = sqrt(this%a_i(2)**2 + q * (this%l_i(2) - this%l_i(3))**2)
+                if (abs(this%a_i(3) - a3_check) > epsilon) then
+                    print *, "Warning: a_i(3) and a3_check do not match within tolerance."
+                end if
+                this%z_i(1) = (this%l_i(1)*this%k_i(1) - this%l_i(3)*this%k_i(3)) / (this%k_i(1) - this%k_i(3))
+                this%z_i(2) = (this%l_i(2)*this%k_i(2) - this%l_i(3)*this%k_i(3)) / (this%k_i(2) - this%k_i(3))
+
+                ! Scale the parameters to match the volume of the nucleus
+                call this%calculate_volume_Q2_zcm()
+                s = (nucleus%volume / this%volume)**(1.0_dp/3.0_dp)
+                this%a_i(:) = this%a_i(:) * s
+                this%l_i(:) = this%l_i(:) * s
+                this%c_i_2(:) = this%c_i_2(:) * s**2
+                this%z_i(:) = this%z_i(:) * s
+
+                ! Recalculate the volume after scaling
+                call this%calculate_volume_Q2_zcm()
+                if (abs(this%volume - nucleus%volume) / nucleus%volume > epsilon) then
+                    print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
+                end if
+
+                ! calculate z_cm
+                
+
+
+                ! Check for convergence
+                ! if (abs(this%sigma_i(1) - this%sigma_1t) < epsilon .and. abs(this%sigma_i(2) + 0.5_dp) < epsilon) then
+                !     exit
+                ! end if
+            end do
+
+
+        end subroutine calculate_sigma1_sigma2
+
+
+
+        subroutine solve_two_power_equation(a, b, c, root1, root2)
+            implicit none
+            real(dp), intent(in) :: a, b, c
+            real(dp), intent(out) :: root1, root2
+            real(dp) :: discriminant
+
+            if ( a == 0.0_dp ) then
+                if ( b == 0.0_dp ) then
+                    print *, "Error: Both a and b are zero. No solution."
+                    stop
+                else
+                    root1 = -c / b
+                    root2 = root1
+                    return
+                end if
+            end if
+
+            discriminant = b**2 - 4.0_dp*a*c
+            if (discriminant < 0.0_dp) then
+                print *, "Error: Discriminant is negative. No real roots."
+                stop
+            end if
+
+            ! Solve the quadratic equation ax^2 + bx + c = 0
+            ! to avoid numerical instability, we use a method that minimizes loss of significance
+            if ( b > 0.0_dp ) then
+                root1 = (-b - sqrt(discriminant)) / (2.0_dp * a)
+                root2 = c / (a * root1)
+            else if ( b < 0.0_dp ) then
+                root1 = (-b + sqrt(discriminant)) / (2.0_dp * a)
+                root2 = c / (a * root1)
+            else 
+                root1 = sqrt(-c / a)
+                root2 = -root1
+            end if
+        end subroutine solve_two_power_equation
+
+end module three_QS_calculation_mod
