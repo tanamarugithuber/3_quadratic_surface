@@ -308,6 +308,11 @@ module three_QS_calculation_mod
             end if
 
             ! update a_i(3), z_i(1), z_i(2)
+            if (a_i(1)**2 + p * (l_i(1) - l_i(3))**2 < 0.0_dp .or. a_i(2)**2 + q * (l_i(2) - l_i(3))**2 < 0.0_dp) then
+                print *, "Error: Negative value under square root for a_i(3). This parametr set may not be physically meaningful."
+                error_code = error_code + 1
+                return
+            end if
             a_i(3) = sqrt(a_i(1)**2 + p * (l_i(1) - l_i(3))**2)
             a3_check = sqrt(a_i(2)**2 + q * (l_i(2) - l_i(3))**2)
             if (abs(a_i(3) - a3_check) > epsilon) then
