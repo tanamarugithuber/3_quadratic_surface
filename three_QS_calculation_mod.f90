@@ -25,6 +25,8 @@ module three_QS_calculation_mod
         real(dp) :: sigma_1t = 0.0_dp  ! sigma_1t
         real(dp) :: volume = 0.0_dp  ! volume of the nucleus
         real(dp) :: u = 1.0_dp  ! scaling factor for the quadratic surfaces
+        real(dp) :: Q2_cal = 0.0_dp  ! calculated quadrupole moment
+        real(dp) :: d_neck_cal = 0.0_dp  ! calculated neck thickness
 
         !---------------------------
         ! input Parametrs 
@@ -35,16 +37,86 @@ module three_QS_calculation_mod
         real(dp) :: d_neck = 0.0_dp  ! neck thickness
         real(dp) :: alpha_g = 0.0_dp  ! alpha_g
 
+        
+
         contains
         procedure :: calculate_three_QS_parameters
-        procedure :: calculate_volume_Q2_zcm
+        !procedure :: calculate_volume_Q2_zcm
         procedure :: calculate_easily_determine_parameters
-        procedure :: Newton_method
+        procedure :: integrate_3QS
         procedure :: calculate_sigma1_sigma2
+        procedure :: calculate_Q2_d_neck
 
     end type three_QS_calculation
 
+    abstract interface
+            function antiderivative(this, i, z) result(F)
+                import :: three_QS_calculation, dp
+                class(three_QS_calculation), intent(in) :: this
+                integer, intent(in) :: i
+                real(dp), intent(in) :: z
+                real(dp) :: F
+            end function antiderivative
+    end interface
+
     contains
+        !---------------------------------------------------------------------------
+        ! Function to integrate the antiderivative function F over the three quadratic surfaces
+        !---------------------------------------------------------------------------
+        function integrate_3QS(this, F)result(total)
+            class(three_QS_calculation), intent(in) :: this
+            procedure(antiderivative) :: F
+            real(dp) :: total, zb(4)
+            integer, parameter :: surf(3) = [1, 3, 2]
+            integer :: j
+            zb = [this%l_i(1) - sqrt(this%c_i_2(1)), this%z_i(1), &
+            this%z_i(2), this%l_i(2) + sqrt(this%c_i_2(2))]
+            total = 0.0_dp
+            do j = 1, 3
+                total = total + F(this, surf(j), zb(j+1)) - F(this, surf(j), zb(j))
+            end do
+        end function integrate_3QS
+
+        function F_V(this, i, z)
+                implicit none
+                class(three_QS_calculation), intent(in) :: this
+                integer, intent(in) :: i
+                real(dp), intent(in) :: z
+                real(dp) :: F_V
+
+                
+                F_V = this%a_i(i)**2 * z - this%k_i(i) * (z - this%l_i(i))**3/3.0_dp
+        end function F_V
+
+        function F_z_rho(this, i, z)
+                implicit none
+                class(three_QS_calculation), intent(in) :: this
+                integer, intent(in) :: i
+                real(dp), intent(in) :: z
+                real(dp) :: F_z_rho
+
+                
+                F_z_rho = this%a_i(i)**2 * z**2/2.0_dp - this%k_i(i) * (z - this%l_i(i))**3/3.0_dp &
+                + this%k_i(i) * (z - this%l_i(i))**4/12.0_dp
+        end function F_z_rho
+
+        function F_Q2(this, i, z)
+                implicit none
+                class(three_QS_calculation), intent(in) :: this
+                integer, intent(in) :: i
+                real(dp), intent(in) :: z
+                real(dp) :: F_Q2
+
+                
+                F_Q2 = 1.0_dp/6.0_dp * this%a_i(i) * z**3 + 0.125_dp * this%a_i(i) **4*z&
+                + this%a_i(i)**2 * this%k_i(i) * (z - this%l_i(i))**3/12.0_dp &
+                - this%k_i(i)**2 * (z - this%l_i(i))**5/40.0_dp &
+                - this%k_i(i) *(z - this%l_i(i))**3 * z**2/6.0_dp &
+                + this%k_i(i) * (z - this%l_i(i))**4 * z/12.0_dp & 
+                - this%k_i(i) * (z - this%l_i(i))**5/60.0_dp
+        end function F_Q2
+
+
 
         !---------------------------------------------------------------------------
         ! Subroutine to calculate the parameters of three quadratic surfaces
@@ -62,6 +134,7 @@ module three_QS_calculation_mod
 
             ! Calculate the parameters of three quadratic surfaces based on the nucleus properties
             call this%calculate_easily_determine_parameters()
+            call this%calculate_sigma1_sigma2(nucleus)
 
         end subroutine calculate_three_QS_parameters
 
@@ -93,53 +166,6 @@ module three_QS_calculation_mod
             this%sigma_1t = 0.5_dp * numer/ denom
         end subroutine calculate_easily_determine_parameters
 
-        subroutine calculate_volume_Q2_zcm(this)
-            implicit none
-            class(three_QS_calculation), intent(inout) :: this
-            real(dp) :: z_1, z_2, z_3, z_4
-
-            z_1 = this%l_i(1) - sqrt(this%c_i_2(1))
-            z_2 = this%z_i(1)
-            z_3 = this%z_i(2)
-            z_4 = this%l_i(2) + sqrt(this%c_i_2(2))
-            this%volume = F_rho(this, 1, z_2) - F_rho(this, 1, z_1) + &
-                          F_rho(this, 2, z_3) - F_rho(this, 2, z_2) + &
-                          F_rho(this, 3, z_4) - F_rho(this, 3, z_3)
-            
-        end subroutine calculate_volume_Q2_zcm
-
-        function F_rho(this, i, z)
-                implicit none
-                class(three_QS_calculation), intent(in) :: this
-                integer, intent(in) :: i
-                real(dp), intent(in) :: z
-                real(dp) :: F_rho
-
-                
-                F_rho = this%a_i(i)**2 * z - this%k_i(i) * (z - this%l_i(i))**3/3.0_dp
-        end function F_rho
-
-        function F_z_rho(this, i, z)
-                implicit none
-                class(three_QS_calculation), intent(in) :: this
-                integer, intent(in) :: i
-                real(dp), intent(in) :: z
-                real(dp) :: F_z_rho
-
-                
-                F_z_rho = this%a_i(i)**2 * z**2/2.0_dp + this%k_i(i) * (z - this%l_i(i))**4/4.0_dp
-        end function F_z_rho
-
-
-
-        subroutine Newton_method(this)
-            implicit none
-            class(three_QS_calculation), intent(inout) :: this
-
-            ! Perform the Newton method to solve for the parameters
-            ! This is a placeholder for the actual implementation
-
-        end subroutine Newton_method
 
         subroutine calculate_sigma1_sigma2(this, nucleus)
             implicit none
@@ -148,8 +174,10 @@ module three_QS_calculation_mod
             real(dp) :: epsilon = 1.0e-6_dp
             integer :: max_iter = 10000
             integer :: iter
-            real(dp) :: p, q, solution1, solution2, a3_check
-            real(dp) :: s ! scaling factor for u
+            real(dp) :: Q2_cal_err(3), d_neck_cal_err(3)
+            real(dp) :: delta
+            real(dp) :: J_error(2,2), J_inv(2,2) ! Jacobian matrix and its inverse
+
 
             ! Calculate sigma1 and sigma2 based on the parameters of the three quadratic surfaces
             ! This is a placeholder for the actual implementation
@@ -158,72 +186,152 @@ module three_QS_calculation_mod
             do iter = 1, max_iter
                 ! This is a placeholder for the actual implementation
                 ! Update this%sigma_i(1) and this%sigma_i(2) based on the Newton method
-                s = 1.0_dp
+                call this%calculate_Q2_d_neck(nucleus, this%sigma_i(1), &
+                this%sigma_i(2), Q2_cal_err(1), d_neck_cal_err(1))
 
-                ! Initialize parameters for the Newton method
-                this%u = 1.0_dp
-                this%alpha_i(1) = 0.0_dp
-                this%k_i(3) = this%sigma_i(3) 
-                this%a_i(1) = this%u * sqrt(this%alpha_i(2)*0.5_dp+1.0_dp)
-                this%a_i(2) = this%u * sqrt(1.0_dp- this%alpha_i(2)*0.5_dp)
-                this%l_i(1) = this%u * ( this%alpha_i(1) - 0.5_dp*this%sigma_i(1))
-                this%l_i(2) = this%u * ( this%alpha_i(1) + 0.5_dp*this%sigma_i(1))
-                this%c_i_2(1) = this%a_i(1)**2/ this%k_i(1) 
-                this%c_i_2(2) = this%a_i(2)**2/ this%k_i(2)
-                p = this%k_i(1)*this%k_i(3)/(this%k_i(1)-this%k_i(3))
-                q = this%k_i(2)*this%k_i(3)/(this%k_i(2)-this%k_i(3))
-
-                ! Solve the quadratic equation for l_i(3)
-                ! The equation is of the form: (p-q)*l_i(3)^2 + 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
-                call solve_two_power_equation(p-q, 2.0_dp*(this%l_i(1)*p - this%l_i(2)*q), &
-                p*this%l_i(1)**2 - q*this%l_i(2)**2&
-                + this%a_i(1)**2 - this%a_i(2)**2, solution1, solution2)
-
-                if (this%l_i(1) < solution1 .and. solution1 < this%l_i(2)) then
-                    this%l_i(3) = solution1
-                else if (this%l_i(1) < solution2 .and. solution2 < this%l_i(2)) then
-                    this%l_i(3) = solution2
-                else
-                    print *, "Error: No valid solution for l_i(3). This parametr set may not be physically meaningful."
-                    stop
+                if (abs(Q2_cal_err(1)) < epsilon .and. abs(d_neck_cal_err(1)) < epsilon) then
+                    exit
                 end if
 
-                ! update a_i(3), z_i(1), z_i(2)
-                this%a_i(3) = sqrt(this%a_i(1)**2 + p * (this%l_i(1) - this%l_i(3))**2)
-                a3_check = sqrt(this%a_i(2)**2 + q * (this%l_i(2) - this%l_i(3))**2)
-                if (abs(this%a_i(3) - a3_check) > epsilon) then
-                    print *, "Warning: a_i(3) and a3_check do not match within tolerance."
-                end if
-                this%z_i(1) = (this%l_i(1)*this%k_i(1) - this%l_i(3)*this%k_i(3)) / (this%k_i(1) - this%k_i(3))
-                this%z_i(2) = (this%l_i(2)*this%k_i(2) - this%l_i(3)*this%k_i(3)) / (this%k_i(2) - this%k_i(3))
+                call this%calculate_Q2_d_neck(nucleus, this%sigma_i(1) + epsilon, &
+                this%sigma_i(2), Q2_cal_err(2), d_neck_cal_err(2))
 
-                ! Scale the parameters to match the volume of the nucleus
-                call this%calculate_volume_Q2_zcm()
-                s = (nucleus%volume / this%volume)**(1.0_dp/3.0_dp)
-                this%a_i(:) = this%a_i(:) * s
-                this%l_i(:) = this%l_i(:) * s
-                this%c_i_2(:) = this%c_i_2(:) * s**2
-                this%z_i(:) = this%z_i(:) * s
+                call this%calculate_Q2_d_neck(nucleus, this%sigma_i(1), &
+                this%sigma_i(2) + epsilon, Q2_cal_err(3), d_neck_cal_err(3))
 
-                ! Recalculate the volume after scaling
-                call this%calculate_volume_Q2_zcm()
-                if (abs(this%volume - nucleus%volume) / nucleus%volume > epsilon) then
-                    print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
-                end if
-
-                ! calculate z_cm
+                ! Compute the inverse of the Jacobian matrix
+                ! This is a placeholder for the actual implementation
+                ! J_inv = inverse(J_error)
                 
+                J_error(1,1) = (Q2_cal_err(2) - Q2_cal_err(1)) / epsilon
+                J_error(1,2) = (Q2_cal_err(3) - Q2_cal_err(1)) / epsilon
+                J_error(2,1) = (d_neck_cal_err(2) - d_neck_cal_err(1)) / epsilon
+                J_error(2,2) = (d_neck_cal_err(3) - d_neck_cal_err(1)) / epsilon
 
+                ! invert the Jacobian matrix
+                delta = J_error(1,1)*J_error(2,2) - J_error(1,2)*J_error(2,1)
+                if (abs(delta) < epsilon) then
+                    print *, "Jacobian matrix is singular. Stopping iteration."
+                    exit
+                end if
+                J_inv(1,1) = J_error(2,2) / delta
+                J_inv(1,2) = -J_error(1,2) / delta
+                J_inv(2,1) = -J_error(2,1) / delta
+                J_inv(2,2) = J_error(1,1) / delta
 
-                ! Check for convergence
-                ! if (abs(this%sigma_i(1) - this%sigma_1t) < epsilon .and. abs(this%sigma_i(2) + 0.5_dp) < epsilon) then
-                !     exit
-                ! end if
+                ! Update sigma1 and sigma2 using the inverse Jacobian
+                this%sigma_i(1) = this%sigma_i(1) - (J_inv(1,1) * Q2_cal_err(1) + J_inv(1,2) * d_neck_cal_err(1))
+                this%sigma_i(2) = this%sigma_i(2) - (J_inv(2,1) * Q2_cal_err(1) + J_inv(2,2) * d_neck_cal_err(1))
             end do
 
 
         end subroutine calculate_sigma1_sigma2
 
+        subroutine calculate_Q2_d_neck(this, nucleus,sigma1,sigma2, Q2_err, d_neck_err)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            type(nucleus_property), intent(in) :: nucleus
+            real(dp), intent(in) :: sigma1, sigma2
+            real(dp), intent(out) :: Q2_err, d_neck_err
+            real(dp) :: Q2_cal, d_neck_cal
+            real(dp) :: s ! scaling factor for u
+            real(dp) :: p, q, solution1, solution2, a3_check, epsilon = 1.0e-6_dp
+            real(dp) :: u, z_cm, volume
+            real(dp) :: a_i(3), l_i(3), z_i(2), c_i_2(3), k_i(3), alpha_i(3), sigma_i(3)
+            s = 1.0_dp
+
+            u = 1.0_dp
+            a_i(:) = this%a_i(:)
+            l_i(:) = this%l_i(:)
+            z_i(:) = this%z_i(:)
+            c_i_2(:) = this%c_i_2(:)
+            k_i(:) = this%k_i(:)
+            alpha_i(:) = this%alpha_i(:)
+            sigma_i(:) = this%sigma_i(:)
+            sigma_i(1) = sigma1
+            sigma_i(2) = sigma2
+
+            
+
+            u = 1.0_dp
+            alpha_i(1) = 0.0_dp
+            k_i(3) = sigma_i(3) 
+            a_i(1) = u * sqrt(alpha_i(2)*0.5_dp+1.0_dp)
+            a_i(2) = u * sqrt(1.0_dp- alpha_i(2)*0.5_dp)
+            l_i(1) = u * ( alpha_i(1) - 0.5_dp*sigma_i(1))
+            l_i(2) = u * ( alpha_i(1) + 0.5_dp*sigma_i(1))
+            c_i_2(1) = a_i(1)**2/ k_i(1) 
+            c_i_2(2) = a_i(2)**2/ k_i(2)
+            p = k_i(1)*k_i(3)/(k_i(1)-k_i(3))
+            q = k_i(2)*k_i(3)/(k_i(2)-k_i(3))
+
+            ! Solve the quadratic equation for l_i(3)
+            ! The equation is of the form: (p-q)*l_i(3)^2 + 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
+            call solve_two_power_equation(p-q, 2.0_dp*(l_i(1)*p - l_i(2)*q), &
+            p*l_i(1)**2 - q*l_i(2)**2&
+            + a_i(1)**2 - a_i(2)**2, solution1, solution2)
+
+            if (l_i(1) < solution1 .and. solution1 < l_i(2)) then
+                l_i(3) = solution1
+            else if (l_i(1) < solution2 .and. solution2 < l_i(2)) then
+                l_i(3) = solution2
+            else
+                print *, "Error: No valid solution for l_i(3). This parametr set may not be physically meaningful."
+                stop
+            end if
+
+            ! update a_i(3), z_i(1), z_i(2)
+            a_i(3) = sqrt(a_i(1)**2 + p * (a_i(1) - a_i(3))**2)
+            a3_check = sqrt(a_i(2)**2 + q * (a_i(2) - a_i(3))**2)
+            if (abs(a_i(3) - a3_check) > epsilon) then
+                print *, "Warning: a_i(3) and a3_check do not match within tolerance."
+            end if
+            z_i(1) = (l_i(1)*k_i(1) - l_i(3)*k_i(3)) / (k_i(1) - k_i(3))
+            z_i(2) = (l_i(2)*k_i(2) - l_i(3)*k_i(3)) / (k_i(2) - k_i(3))
+
+            ! Scale the parameters to match the volume of the nucleus
+            volume = this%integrate_3QS(F_V)*pi
+            s = (nucleus%volume / volume)**(1.0_dp/3.0_dp)
+            a_i(:) = a_i(:) * s
+            l_i(:) = l_i(:) * s
+            c_i_2(:) = c_i_2(:) * s**2
+            z_i(:) = z_i(:) * s
+
+            ! Recalculate the volume after scaling
+            volume = this%integrate_3QS(F_V)*pi
+            if (abs(volume - nucleus%volume) / nucleus%volume > epsilon) then
+                print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
+            end if
+
+            ! calculate z_cm and adjust l_i(3), z_i(1), z_i(2) to ensure center of mass is at z=0
+            z_cm = this%integrate_3QS(F_z_rho)*pi / volume
+            l_i(3) = l_i(3) - z_cm
+            z_i(1) = z_i(1) - z_cm
+            z_i(2) = z_i(2) - z_cm
+
+            ! calculate Q2 and d_neck
+            d_neck_cal = a_i(3)
+            Q2_cal = this%integrate_3QS(F_Q2)*pi*0.25_dp*3.0_dp*nucleus%Z/(4*pi*nucleus%R_a**3)
+            Q2_cal = Q2_cal * (94.0_dp/nucleus%Z)*(240.0_dp/nucleus%A)**(2.0_dp/3.0_dp)
+
+            if (sigma1 == this%sigma_i(1) .and. sigma2 == this%sigma_i(2)) then
+                this%Q2_cal = Q2_cal
+                this%d_neck_cal = d_neck_cal
+                this%z_cm = z_cm
+                this%volume = volume
+                this%a_i(:) = a_i(:)
+                this%l_i(:) = l_i(:)
+                this%c_i_2(:) = c_i_2(:)
+                this%z_i(:) = z_i(:)
+                this%k_i(:) = k_i(:)
+                this%alpha_i(:) = alpha_i(:)
+            end if
+            
+            ! Calculate the errors in Q2 and d_neck
+            Q2_err = (Q2_cal - this%Q2)/nucleus%R0**2
+            d_neck_err = (d_neck_cal - this%d_neck)/nucleus%R0
+
+        end subroutine calculate_Q2_d_neck
 
 
         subroutine solve_two_power_equation(a, b, c, root1, root2)
@@ -262,5 +370,6 @@ module three_QS_calculation_mod
                 root2 = -root1
             end if
         end subroutine solve_two_power_equation
+
 
 end module three_QS_calculation_mod
