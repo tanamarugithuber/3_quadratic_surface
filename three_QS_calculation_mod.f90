@@ -43,16 +43,16 @@ module three_QS_calculation_mod
         procedure :: calculate_three_QS_parameters
         !procedure :: calculate_volume_Q2_zcm
         procedure :: calculate_easily_determine_parameters
-        procedure :: integrate_3QS
+        ! procedure :: integrate_3QS
         procedure :: calculate_sigma1_sigma2
         procedure :: calculate_Q2_d_neck
 
     end type three_QS_calculation
 
     abstract interface
-            function antiderivative(this, i, z) result(F)
+            function antiderivative(a, k, l, i, z) result(F)
                 import :: three_QS_calculation, dp
-                class(three_QS_calculation), intent(in) :: this
+                real(dp), intent(in) :: a(3), k(3), l(3)
                 integer, intent(in) :: i
                 real(dp), intent(in) :: z
                 real(dp) :: F
@@ -63,57 +63,58 @@ module three_QS_calculation_mod
         !---------------------------------------------------------------------------
         ! Function to integrate the antiderivative function F over the three quadratic surfaces
         !---------------------------------------------------------------------------
-        function integrate_3QS(this, F)result(total)
-            class(three_QS_calculation), intent(in) :: this
+        function integrate_3QS(a, k, l, z, c_2, F)result(total)
+            real(dp), intent(in) :: a(3), k(3), l(3)
             procedure(antiderivative) :: F
             real(dp) :: total, zb(4)
             integer, parameter :: surf(3) = [1, 3, 2]
             integer :: j
-            zb = [this%l_i(1) - sqrt(this%c_i_2(1)), this%z_i(1), &
-            this%z_i(2), this%l_i(2) + sqrt(this%c_i_2(2))]
+            
+            real(dp), intent(in) :: z(2), c_2(2)
+            zb = [l(1) - sqrt(c_2(1)), z(1), &
+            z(2), l(2) + sqrt(c_2(2))]
             total = 0.0_dp
             do j = 1, 3
-                total = total + F(this, surf(j), zb(j+1)) - F(this, surf(j), zb(j))
+                total = total + F(a, k, l, surf(j), zb(j+1)) - F(a, k, l, surf(j), zb(j))
             end do
         end function integrate_3QS
 
-        function F_V(this, i, z)
+        function F_V(a, k, l, i, z)
                 implicit none
-                class(three_QS_calculation), intent(in) :: this
+                real(dp), intent(in) :: a(3), k(3), l(3)
                 integer, intent(in) :: i
                 real(dp), intent(in) :: z
                 real(dp) :: F_V
 
                 
-                F_V = this%a_i(i)**2 * z - this%k_i(i) * (z - this%l_i(i))**3/3.0_dp
+                F_V = a(i)**2 * z - k(i) * (z - l(i))**3/3.0_dp
         end function F_V
 
-        function F_z_rho(this, i, z)
+        function F_z_rho(a, k, l, i, z)
                 implicit none
-                class(three_QS_calculation), intent(in) :: this
+                real(dp), intent(in) :: a(3), k(3), l(3)
                 integer, intent(in) :: i
                 real(dp), intent(in) :: z
                 real(dp) :: F_z_rho
 
-                
-                F_z_rho = this%a_i(i)**2 * z**2/2.0_dp - this%k_i(i) * (z - this%l_i(i))**3/3.0_dp &
-                + this%k_i(i) * (z - this%l_i(i))**4/12.0_dp
+                F_z_rho = a(i)**2 * z**2/2.0_dp - k(i) * z* (z - l(i))**3/3.0_dp &
+                + k(i) * (z - l(i))**4/12.0_dp
         end function F_z_rho
 
-        function F_Q2(this, i, z)
+        function F_Q2(a, k, l, i, z)
                 implicit none
-                class(three_QS_calculation), intent(in) :: this
+                real(dp), intent(in) :: a(3), k(3), l(3)
                 integer, intent(in) :: i
                 real(dp), intent(in) :: z
                 real(dp) :: F_Q2
 
                 
-                F_Q2 = 1.0_dp/6.0_dp * this%a_i(i) * z**3 + 0.125_dp * this%a_i(i) **4*z&
-                + this%a_i(i)**2 * this%k_i(i) * (z - this%l_i(i))**3/12.0_dp &
-                - this%k_i(i)**2 * (z - this%l_i(i))**5/40.0_dp &
-                - this%k_i(i) *(z - this%l_i(i))**3 * z**2/6.0_dp &
-                + this%k_i(i) * (z - this%l_i(i))**4 * z/12.0_dp & 
-                - this%k_i(i) * (z - this%l_i(i))**5/60.0_dp
+                F_Q2 = 1.0_dp/6.0_dp * a(i)**2  * z**3 - 0.125_dp * a(i) **4*z&
+                + a(i)**2 * k(i) * (z - l(i))**3/12.0_dp &
+                - k(i)**2 * (z - l(i))**5/40.0_dp &
+                - k(i) *(z - l(i))**3 * z**2/6.0_dp &
+                + k(i) * (z - l(i))**4 * z/12.0_dp & 
+                - k(i) * (z - l(i))**5/60.0_dp
         end function F_Q2
 
 
@@ -163,7 +164,7 @@ module three_QS_calculation_mod
             numer2 = denom2 - 4.0_dp*this%alpha_i(2)*this%sigma_i(3) + 4.0_dp*this%alpha_i(3)
             numer = sqrt(numer2 / denom2) + 1.0_dp
             denom = sqrt((this%alpha_i(3) - 2.0_dp*this%sigma_i(3))/(this%alpha_i(2) - 2.0_dp))
-            this%sigma_1t = 0.5_dp * numer/ denom
+            this%sigma_1t = numer/ denom
         end subroutine calculate_easily_determine_parameters
 
 
@@ -255,7 +256,7 @@ module three_QS_calculation_mod
 
             u = 1.0_dp
             alpha_i(1) = 0.0_dp
-            k_i(3) = sigma_i(3) 
+            k_i(3) = sigma2 
             a_i(1) = u * sqrt(alpha_i(2)*0.5_dp+1.0_dp)
             a_i(2) = u * sqrt(1.0_dp- alpha_i(2)*0.5_dp)
             l_i(1) = u * ( alpha_i(1) - 0.5_dp*sigma_i(1))
@@ -267,7 +268,7 @@ module three_QS_calculation_mod
 
             ! Solve the quadratic equation for l_i(3)
             ! The equation is of the form: (p-q)*l_i(3)^2 + 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
-            call solve_two_power_equation(p-q, 2.0_dp*(l_i(1)*p - l_i(2)*q), &
+            call solve_two_power_equation(p-q, -2.0_dp*(l_i(1)*p - l_i(2)*q), &
             p*l_i(1)**2 - q*l_i(2)**2&
             + a_i(1)**2 - a_i(2)**2, solution1, solution2)
 
@@ -281,8 +282,8 @@ module three_QS_calculation_mod
             end if
 
             ! update a_i(3), z_i(1), z_i(2)
-            a_i(3) = sqrt(a_i(1)**2 + p * (a_i(1) - a_i(3))**2)
-            a3_check = sqrt(a_i(2)**2 + q * (a_i(2) - a_i(3))**2)
+            a_i(3) = sqrt(a_i(1)**2 + p * (l_i(1) - l_i(3))**2)
+            a3_check = sqrt(a_i(2)**2 + q * (l_i(2) - l_i(3))**2)
             if (abs(a_i(3) - a3_check) > epsilon) then
                 print *, "Warning: a_i(3) and a3_check do not match within tolerance."
             end if
@@ -290,7 +291,7 @@ module three_QS_calculation_mod
             z_i(2) = (l_i(2)*k_i(2) - l_i(3)*k_i(3)) / (k_i(2) - k_i(3))
 
             ! Scale the parameters to match the volume of the nucleus
-            volume = this%integrate_3QS(F_V)*pi
+            volume = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_V)*pi
             s = (nucleus%volume / volume)**(1.0_dp/3.0_dp)
             a_i(:) = a_i(:) * s
             l_i(:) = l_i(:) * s
@@ -298,20 +299,20 @@ module three_QS_calculation_mod
             z_i(:) = z_i(:) * s
 
             ! Recalculate the volume after scaling
-            volume = this%integrate_3QS(F_V)*pi
+            volume = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_V)*pi
             if (abs(volume - nucleus%volume) / nucleus%volume > epsilon) then
                 print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
             end if
 
             ! calculate z_cm and adjust l_i(3), z_i(1), z_i(2) to ensure center of mass is at z=0
-            z_cm = this%integrate_3QS(F_z_rho)*pi / volume
-            l_i(3) = l_i(3) - z_cm
-            z_i(1) = z_i(1) - z_cm
-            z_i(2) = z_i(2) - z_cm
+            z_cm = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_z_rho)*pi / volume
+            l_i(:) = l_i(:) - z_cm
+            z_i(:) = z_i(:) - z_cm
 
             ! calculate Q2 and d_neck
             d_neck_cal = a_i(3)
-            Q2_cal = this%integrate_3QS(F_Q2)*pi*0.25_dp*3.0_dp*nucleus%Z/(4*pi*nucleus%R_a**3)
+            Q2_cal = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_Q2)*pi&
+            *4.0_dp*3.0_dp*nucleus%Z/(4*pi*nucleus%R_a**3)
             Q2_cal = Q2_cal * (94.0_dp/nucleus%Z)*(240.0_dp/nucleus%A)**(2.0_dp/3.0_dp)
 
             if (sigma1 == this%sigma_i(1) .and. sigma2 == this%sigma_i(2)) then
