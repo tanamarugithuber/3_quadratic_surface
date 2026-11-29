@@ -375,7 +375,6 @@ module three_QS_calculation_mod
             end if
             
             ! Calculate the errors in Q2 and d_neck
-            error_code = 0
             Q2_err = (Q2_cal - this%Q2)/nucleus%R0**2
             d_neck_err = (d_neck_cal - this%d_neck)/nucleus%R0
 
