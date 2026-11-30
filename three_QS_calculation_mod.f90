@@ -139,7 +139,8 @@ module three_QS_calculation_mod
             call this%calculate_easily_determine_parameters()
             call this%calculate_sigma1_sigma2(nucleus,error_code)
             if (error_code /= 0) then
-                print *, "Error occurred in calculate_sigma1_sigma2. It may indicate that the parametr set is not physically meaningful."
+                print *, "Error occurred in calculate_sigma1_sigma2.", &
+                    "It may indicate that the parametr set is not physically meaningful."
                 return
             end if
 
@@ -187,6 +188,8 @@ module three_QS_calculation_mod
             real(dp) :: delta = 1.0e-6_dp
             real(dp) :: J_error(2,2), J_inv(2,2) ! Jacobian matrix and its inverse
 
+            error_code = 0
+
 
             ! Calculate sigma1 and sigma2 based on the parameters of the three quadratic surfaces
             ! This is a placeholder for the actual implementation
@@ -220,7 +223,8 @@ module three_QS_calculation_mod
                 ! invert the Jacobian matrix
                 delta = J_error(1,1)*J_error(2,2) - J_error(1,2)*J_error(2,1)
                 if (abs(delta) < epsilon) then
-                    print *, "Jacobian matrix is singular. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    print *, "Jacobian matrix is singular. Stopping iteration.", &
+                        "It may indicate that the parametr set is not physically meaningful."
                     error_code = error_code + 1
                     return
                 end if
@@ -239,12 +243,14 @@ module three_QS_calculation_mod
                     return
                 end if
                 if (abs(this%sigma_i(2)- this%k_i(1)) < epsilon .or. abs(this%sigma_i(2)- this%k_i(2)) < epsilon) then
-                    print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration.", &
+                        "It may indicate that the parametr set is not physically meaningful."
                     error_code = error_code + 1
                     return
                 end if
                 if (error_code /= 0) then
-                    print *, "Error occurred in calculate_Q2_d_neck. Stopping iteration. It may indicate that the parametr set is not physically meaningful."
+                    print *, "Error occurred in calculate_Q2_d_neck. Stopping iteration.", &
+                        "It may indicate that the parametr set is not physically meaningful."
                     return
                 end if
             end do
@@ -292,7 +298,8 @@ module three_QS_calculation_mod
             q = k_i(2)*k_i(3)/(k_i(2)-k_i(3))
 
             ! Solve the quadratic equation for l_i(3)
-            ! The equation is of the form: (p-q)*l_i(3)^2 - 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
+            ! The equation is of the form:
+            !   (p-q)*l_i(3)^2 - 2*(l_i(1)*p - l_i(2)*q)*l_i(3) + (a_i(1)^2 - a_i(2)^2 + p*l_i(1)^2 - q*l_i(2)^2) = 0
             call solve_two_power_equation(p-q, -2.0_dp*(l_i(1)*p - l_i(2)*q), &
             p*l_i(1)**2 - q*l_i(2)**2&
             + a_i(1)**2 - a_i(2)**2, solution1, solution2, error_code)
