@@ -61,7 +61,7 @@ program main
     use shape_mod, only: epsilon_shape, epsilon_shape_from, three_QS_shape, three_QS_shape_from
     use frldm_mod, only: frldm_variables, M_H, M_n
     use micro_constant_mod, only: microscopic_variables
-    use shell_bcs_mod, only: shell_bcs_result, shell_bcs_calculation, nucleon_correction
+    use shell_bcs_mod, only: shell_bcs_result, shell_bcs_calculation, shell_bcs_calculation_3QS, nucleon_correction
     use zero_point_mod, only: zero_eps2, zero_gamma, stiffness_fit
 
     implicit none
@@ -90,6 +90,7 @@ program main
     real(dp) :: eps_f1_min = -1.0_dp, eps_f1_max = 1.0_dp
     real(dp) :: eps_f2_min = -1.0_dp, eps_f2_max = 1.0_dp
     integer :: i_num, error_code
+    real(dp) :: E_ref_3QS
 
 
     ! 入力変数 (namelist &frldm_input) と既定値 (208Pb, 球形):
@@ -122,7 +123,10 @@ program main
     real(dp) :: d_eps = 0.01_dp, d_eps_start = 0.04_dp
     namelist /first_input/ Z, N, shape_type, pairing, n_gh, use_grid, h, n_times, search, search_method, &
                             Q2_min, Q2_max, d_neck_min, d_neck_max, alpha_g_min, alpha_g_max, eps_f1_min, &
-                            eps_f1_max, eps_f2_min, eps_f2_max, make_table
+                            eps_f1_max, eps_f2_min, eps_f2_max, make_table, &
+                            eps2, gamma_deg, eps3, eps4, eps6, zpe, n_gh_search, &
+                            eps2_min, eps2_max, d_eps2, eps4_min, eps4_max, d_eps4, &
+                            eps3_max, eps6_min, eps6_max, d_eps, d_eps_start
 
     namelist /frldm_input/ Z, N, eps2, gamma_deg, eps3, eps4, eps6, pairing, n_gh, use_grid, h, n_times, &
                            search, search_method, eps2_min, eps2_max, d_eps2, eps4_min, eps4_max, d_eps4, &
@@ -178,7 +182,11 @@ program main
 
         d_neck(:) = 0.0_dp
 
-        call run_3QS_grid()
+        ! ground state and zero-point energy in the epsilon parametrisation (as PRC 79 (2009) 064304:
+        ! E_zp is added to the ground state only, not to the 3QS points), then the 3QS grid with
+        ! E_pot - (E_gs + E_zp) as the barrier-height reference
+        call ground_state_reference_3QS(E_ref_3QS)
+        call run_3QS_grid(E_ref_3QS)
 
 
 
@@ -280,21 +288,60 @@ program main
 
 contains
 
-    subroutine run_3QS_grid()
+    subroutine ground_state_reference_3QS(E_ref)
+        ! Ground-state energy including the zero-point energy, E_ref = E_gs + E_zp [MeV], for the
+        ! 3QS barrier heights. The ground state is computed in the epsilon parametrisation at the
+        ! input (eps2, gamma_deg, eps3, eps4, eps6) of &first_input, or found by the search if
+        ! search = .true.; E_zp from add_zero_point (FRDM2012 Sec. 2.11) if zpe = .true.
+        ! (PRC 79 (2009) 064304 adds the zero-point energy only to the ground state, not to the
+        ! 5D (3QS) potential-energy points.)
+        ! 【日本語】
+        ! 【目的】3QS の障壁の高さの基準 E_ref = E_gs + E_zp を epsilon パラメータ化で求める.
+        ! 零点エネルギーは基底状態にだけ足す (3QS の各点には足さない; PRC 79 (2009) と同じ).
+        ! 基底状態は &first_input の eps2, gamma_deg, eps3, eps4, eps6 (search = .true. なら探索) で決める.
+        real(dp), intent(out) :: E_ref
+        real(dp) :: e_gs, M_th_gs, E_bind_gs, B_A_gs, E_zp_gs
+
+        print '(a)', " --- 3QS: ground state (epsilon parametrisation) for the reference energy"
+        if (search) then
+            n_gh_final = n_gh
+            if (n_gh_search > 0) n_gh = n_gh_search
+            if (search_method == 'grid') then
+                call grid_search()
+            else if (search_method == 'pattern') then
+                call pattern_search()
+            else
+                stop "main: search_method must be 'pattern' or 'grid'"
+            end if
+            n_gh = n_gh_final
+        end if
+        call calculate(eps2, gamma_deg, eps3, eps4, eps6, .true., e_gs)
+        if (zpe) then
+            call add_zero_point(e_gs, E_zp_gs, M_th_gs, E_bind_gs, B_A_gs)
+        else
+            E_zp_gs = 0.0_dp
+            M_th_gs = e_gs
+        end if
+        E_ref = M_th_gs
+        print '(a, 3f12.4)', " 3QS reference: E_gs, E_zp, E_gs + E_zp [MeV] = ", e_gs, E_zp_gs, E_ref
+    end subroutine ground_state_reference_3QS
+
+    subroutine run_3QS_grid(E_ref)
         ! 3QS grid: for every (Q2, eps_f1, eps_f2, alpha_g) inside the input ranges,
         !   1. initialize_three_QS -> 15 d_neck values and starting (sigma1, sigma2)
         !   2. calculate_three_QS_parameters for each d_neck -> a_i, k_i, l_i, z_i (error_code /= 0: skipped)
         !   3. three_QS_shape_from -> shape (surface_shape) -> FRLDM macroscopic energy
+        !   4. shell_bcs_calculation_3QS -> E_shell + E_pair;  E_pot = E_mac + E_s+p
         ! Results are written to data/3QS_ZZZ_NNN.txt (one line per physical grid point).
-        ! Only E_mac is computed: shell_bcs_mod and grid_mod still build epsilon shapes from
-        ! nucleus%epsilon*, so the microscopic part and use_grid are not available for 3QS yet.
+        ! use_grid is not available for 3QS (grid_mod builds epsilon shapes); no zero-point energy.
         ! 【日本語】
         ! 【目的】3QS の 5 次元格子のうち入力範囲内の点で, 形状を作って E_mac (FRLDM) を計算する.
         ! 【手順】1. (Q2, eps_f1, eps_f2, alpha_g) ごとに initialize_three_QS で d_neck の 15 点を決める.
         !         2. 各 d_neck で calculate_three_QS_parameters (初期値は initialize_three_QS の推定値).
         !            error_code /= 0 の点 (非物理的な形) は飛ばす.
-        !         3. three_QS_shape_from で形状を作り, frldm_mod で E_mac を計算して書き出す.
-        ! 微視的補正 (shell_bcs_mod) は epsilon 形状専用なので, 3QS ではまだ計算しない.
+        !         3. three_QS_shape_from で形状を作り, frldm_mod で E_mac を計算する.
+        !         4. shell_bcs_calculation_3QS で E_shell + E_pair を計算し, E_pot = E_mac + E_s+p を書き出す.
+        real(dp), intent(in) :: E_ref     ! E_gs + E_zp (ground_state_reference_3QS)
         type(nucleus_property) :: nucleus
         type(three_QS_calculation) :: calc
         type(three_QS_shape) :: shape
@@ -318,14 +365,16 @@ contains
             write(*,*) "warning: cannot open data/3QS_"//trim(z_str)//"_"//trim(n_str)//".txt (no data directory?)"
         else
             write(unit_out, '(a)') "#  Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2     sigma1     sigma2" // &
-                "       B_s       B_1       B_3     E_mac[MeV]"
+                "       B_s       B_1       B_3     E_mac[MeV]  E_shell[MeV]   E_pair[MeV]    E_pot[MeV]" // &
+                "  E_pot-E_gs-E_zp[MeV]"
         end if
 
         three_QS_verbose = .false.
         n_ok = 0
         n_skip = 0
         frldm%verbose = .false.
-        print '(a)', "    Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2      E_mac[MeV]"
+        print '(a)', "    Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2      E_mac[MeV]  E_s+p[MeV]  E_pot[MeV]" // &
+            "  E_pot-E_gs-E_zp[MeV]"
         do iq = 1, size(Q2)
             if (Q2(iq) < Q2_min .or. Q2(iq) > Q2_max) cycle
             Q2_fm2 = 100.0_dp * Q2(iq)**2
@@ -355,12 +404,18 @@ contains
                             ! n_quad = 128: with the default 64 points the Richardson extrapolation of B_1
                             ! leaves ~0.1 MeV of noise in E_mac along d for 3QS shapes (about 16x slower)
                             call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm, n_quad=n_quad_3QS)
+                            ! microscopic part: same geometry, scaled to R_pot inside shell_bcs_calculation_3QS
+                            call shell_bcs_calculation_3QS(nucleus, mv, res, calc%a_i, calc%k_i, calc%l_i, &
+                                calc%z_i, n_gh, trim(pairing))
                             n_ok = n_ok + 1
-                            print '(f9.3, f8.3, 3f8.3, f16.4)', Q2_fm2 / 100.0_dp, d_grid(id), alpha_g(ia), &
-                                eps_f1(i1), eps_f2(i2), frldm%E_frldm
-                            if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, f15.4)') &
+                            print '(f9.3, f8.3, 3f8.3, f16.4, 2f12.4, f14.4)', Q2_fm2 / 100.0_dp, d_grid(id), &
+                                alpha_g(ia), eps_f1(i1), eps_f2(i2), frldm%E_frldm, res%e_micro, &
+                                frldm%E_frldm + res%e_micro, frldm%E_frldm + res%e_micro - E_ref
+                            if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, 4f14.4, f20.4)') &
                                 Q2_fm2 / 100.0_dp, d_grid(id), alpha_g(ia), eps_f1(i1), eps_f2(i2), &
-                                calc%sigma_i(1), calc%sigma_i(2), frldm%B_s, frldm%B_1, frldm%B_3, frldm%E_frldm
+                                calc%sigma_i(1), calc%sigma_i(2), frldm%B_s, frldm%B_1, frldm%B_3, frldm%E_frldm, &
+                                res%e_shell, res%e_pair, frldm%E_frldm + res%e_micro, &
+                                frldm%E_frldm + res%e_micro - E_ref
                         end do
                     end do
                 end do

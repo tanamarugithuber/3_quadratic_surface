@@ -53,7 +53,8 @@ module shell_bcs_mod
     use nucleus_mod, only: nucleus_property
     use ho_basis_mod, only: ho_basis_type, frequencies_from_eps_gamma, so_strength, eigenvalues_hamiltonian
     use potential_gh_mod, only: ellipsoid_shape, epsilon_shape, epsilon_shape_from, surface_quadrature, &
-                                gauss_legendre
+                                gauss_legendre, surface_shape
+    use shape_mod, only: three_QS_shape, three_QS_shape_from
     use micro_constant_mod, only: microscopic_variables, a_pot, N_bas, mi_p, C_s, r_mic, mi_r_mac
     implicit none
     private
@@ -93,6 +94,8 @@ module shell_bcs_mod
     end type shell_bcs_result
 
     public :: shell_bcs_calculation
+    public :: shell_bcs_calculation_3QS
+    public :: frequencies_from_3QS
     public :: strutinsky_correction
     public :: bcs_correction
     public :: ln_correction
@@ -124,15 +127,9 @@ module shell_bcs_mod
             character(*), intent(in), optional :: pairing
 
             real(dp) :: eps, gam
-            integer :: ngh, ns
+            integer :: ngh
             logical :: use_ln
-            type(ho_basis_type) :: basis
             type(epsilon_shape) :: shape
-            type(surface_quadrature) :: q
-            real(dp), allocatable :: xg(:), yg(:), zg(:)
-            real(dp), allocatable :: Y(:,:,:), dYx(:,:,:), dYy(:,:,:), dYz(:,:,:), C(:,:,:)
-            real(dp), allocatable :: T(:,:), Vm(:,:), Axy(:,:), Ayz(:,:), Azx(:,:)
-            complex(dp), allocatable :: H(:,:)
 
             ngh = 44
             if (present(n_gh)) ngh = n_gh
@@ -145,19 +142,124 @@ module shell_bcs_mod
             ! potential quantities, Eqs. (82)-(87), (89), (90), (92), (93)
             call mv%calculate_microscopic_variables(nucleus)
 
+            ! epsilon shape of radius R_pot and the Nilsson (eps, gamma) oscillator frequencies
+            shape = epsilon_shape_from(mv%R_pot, eps, gam, nucleus%epsilon3, nucleus%epsilon4, nucleus%epsilon6)
+            ! the octant filling needs the z reflection, which eps3 /= 0 breaks
+            call shell_bcs_core(nucleus, mv, res, ngh, use_ln, frequencies_from_eps_gamma(mv%hbar_omega0, eps, gam), &
+                                shape, nucleus%epsilon3 == 0.0_dp)
+        end subroutine shell_bcs_calculation
+
+        subroutine shell_bcs_calculation_3QS(nucleus, mv, res, a, k, l, z12, n_gh, pairing)
+            !---------------------------
+            ! shell + pairing correction for a 3QS shape. a, k, l, z12 are the geometry of
+            ! three_QS_calculation_mod (calc%a_i, calc%k_i, calc%l_i, calc%z_i), normalised to the
+            ! volume 4/3 pi R_a^3 with the centre of mass at z = 0. The single-particle potential uses
+            ! the same shape scaled to the volume 4/3 pi R_pot^3 (lengths x R_pot / R_a).
+            ! The oscillator basis is axially symmetric with frequencies from frequencies_from_3QS.
+            !---------------------------
+            ! 【日本語】
+            ! 【目的】3QS 形状での殻補正と対補正 (epsilon 用の shell_bcs_calculation の 3QS 版).
+            ! 【手順】1. calculate_microscopic_variables で R_pot などを求める.
+            !         2. three_QS_calculation_mod の結果 (体積 4/3 pi R_a^3) を R_pot / R_a 倍して
+            !            ポテンシャルの形状にする.
+            !         3. 振動子の振動数を形状の長さと太さから決め (frequencies_from_3QS),
+            !            以下は epsilon と同じ計算 (shell_bcs_core).
+            ! z の鏡映対称性 (1/8 領域の計算) は, 形が左右対称なときだけ使う.
+            implicit none
+            type(nucleus_property), intent(in) :: nucleus
+            type(microscopic_variables), intent(inout) :: mv
+            type(shell_bcs_result), intent(out) :: res
+            real(dp), intent(in) :: a(3), k(3), l(3), z12(2)
+            integer, intent(in), optional :: n_gh
+            character(*), intent(in), optional :: pairing
+            integer :: ngh
+            logical :: use_ln, z_sym
+            type(three_QS_shape) :: shape
+            real(dp) :: tol
+
+            ngh = 44
+            if (present(n_gh)) ngh = n_gh
+            use_ln = .true.
+            if (present(pairing)) use_ln = (pairing /= 'BCS' .and. pairing /= 'bcs')
+
+            call mv%calculate_microscopic_variables(nucleus)
+            shape = three_QS_shape_from(a, k, l, z12, scale=mv%R_pot / nucleus%R_a)
+
+            ! reflection symmetric in z: end bodies equal and the middle body centred
+            tol = 1.0e-10_dp * (shape%z_max - shape%z_min)
+            z_sym = abs(shape%z_max + shape%z_min) < tol .and. abs(shape%l(3)) < tol &
+                    .and. abs(shape%a(1) - shape%a(2)) < tol .and. abs(shape%k(1) - shape%k(2)) < 1.0e-10_dp
+
+            call shell_bcs_core(nucleus, mv, res, ngh, use_ln, frequencies_from_3QS(mv%hbar_omega0, shape), &
+                                shape, z_sym)
+        end subroutine shell_bcs_calculation_3QS
+
+        function frequencies_from_3QS(hbar_omega0, shape) result(hw)
+            !---------------------------
+            ! axially symmetric oscillator frequencies for a 3QS shape:
+            !   omega_perp / omega_z = (L_z / 2) / R_perp,max,   omega_perp^2 omega_z = omega0^3
+            ! L_z = z_max - z_min (length), R_perp,max = largest rho(z) (sampled).
+            !---------------------------
+            ! 【目的】3QS 形状の振動子の振動数. 長さの半分と最大半径の比を振動数の比にし,
+            ! hw_x hw_y hw_z = hbar_omega0^3 (体積保存) となるようにする.
+            implicit none
+            real(dp), intent(in) :: hbar_omega0
+            type(three_QS_shape), intent(in) :: shape
+            real(dp) :: hw(3)
+            integer, parameter :: n_sample = 2000
+            real(dp) :: half_len, r_max, z, ratio
+            integer :: i
+
+            half_len = 0.5_dp * (shape%z_max - shape%z_min)
+            r_max = 0.0_dp
+            do i = 0, n_sample
+                z = shape%z_min + (shape%z_max - shape%z_min) * real(i, dp) / real(n_sample, dp)
+                r_max = max(r_max, sqrt(shape%rho2(z)))
+            end do
+            ! the maxima of the end bodies (rho = a_1 at l_1, a_2 at l_2) are not missed by the sampling
+            r_max = max(r_max, sqrt(shape%rho2(shape%l(1))), sqrt(shape%rho2(shape%l(2))))
+            ratio = half_len / r_max                       ! omega_perp / omega_z
+            hw(3) = hbar_omega0 * ratio**(-2.0_dp / 3.0_dp)
+            hw(1) = hbar_omega0 * ratio**(1.0_dp / 3.0_dp)
+            hw(2) = hw(1)
+        end function frequencies_from_3QS
+
+        subroutine shell_bcs_core(nucleus, mv, res, ngh, use_ln, hw, shape, z_sym)
+            !---------------------------
+            ! common part of shell_bcs_calculation (epsilon) and shell_bcs_calculation_3QS:
+            ! basis with frequencies hw(3), potentials of shape (radius R_pot) on the Gauss-Hermite
+            ! points, diagonalisation, Strutinsky and pairing. mv must already be computed.
+            ! z_sym: the shape is reflection symmetric in z (octant filling in on_grid).
+            !---------------------------
+            ! 【目的】epsilon と 3QS に共通の部分: 振動子基底, Gauss-Hermite 点上の Y, C,
+            ! 対角化, Strutinsky 補正と対補正.
+            implicit none
+            type(nucleus_property), intent(in) :: nucleus
+            type(microscopic_variables), intent(in) :: mv
+            type(shell_bcs_result), intent(out) :: res
+            integer, intent(in) :: ngh
+            logical, intent(in) :: use_ln, z_sym
+            real(dp), intent(in) :: hw(3)
+            class(surface_shape), intent(in) :: shape
+            integer :: ns
+            type(ho_basis_type) :: basis
+            type(surface_quadrature) :: q
+            real(dp), allocatable :: xg(:), yg(:), zg(:)
+            real(dp), allocatable :: Y(:,:,:), dYx(:,:,:), dYy(:,:,:), dYz(:,:,:), C(:,:,:)
+            real(dp), allocatable :: T(:,:), Vm(:,:), Axy(:,:), Ayz(:,:), Azx(:,:)
+            complex(dp), allocatable :: H(:,:)
+
             !---------------------------
             ! basis, shape and potentials on the Gauss-Hermite points
             !---------------------------
-            call basis%initialize(frequencies_from_eps_gamma(mv%hbar_omega0, eps, gam), nint(N_bas), ngh)
+            call basis%initialize(hw, nint(N_bas), ngh)
             ns = basis%n_states
-            shape = epsilon_shape_from(mv%R_pot, eps, gam, nucleus%epsilon3, nucleus%epsilon4, nucleus%epsilon6)
             call q%initialize(shape, a_pot, 8, 16, 8)
             xg = basis%b(1) * basis%xi
             yg = basis%b(2) * basis%xi
             zg = basis%b(3) * basis%xi
             allocate(Y(ngh, ngh, ngh), dYx(ngh, ngh, ngh), dYy(ngh, ngh, ngh), dYz(ngh, ngh, ngh), C(ngh, ngh, ngh))
-            ! the octant filling needs the z reflection, which eps3 /= 0 breaks
-            call q%on_grid(xg, yg, zg, Y, dYx, dYy, dYz, C, nucleus%epsilon3 == 0.0_dp)
+            call q%on_grid(xg, yg, zg, Y, dYx, dYy, dYz, C, z_sym)
 
             !---------------------------
             ! single-particle spectra
@@ -212,7 +314,7 @@ module shell_bcs_mod
                 nc%e_pair = nc%e_pc - nc%e_pc_ave
             end subroutine correct_one
 
-        end subroutine shell_bcs_calculation
+        end subroutine shell_bcs_core
 
         !==========================================================================
         ! Strutinsky shell correction

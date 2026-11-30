@@ -9,4 +9,8 @@
   eps_f2_min = 0.2, eps_f2_max = 0.2,
   alpha_g_min = 0.0, alpha_g_max = 0.0,
   d_neck_min = 0.0, d_neck_max = 100.0
+  ! ground state (epsilon parametrisation) for the reference E_gs + E_zp of the 3QS barrier heights.
+  ! Set it to the ground-state deformation, or use search = .true. to find it.
+  eps2 = 0.20, gamma_deg = 0.0, eps3 = 0.0, eps4 = -0.04, eps6 = 0.0,
+  search = .false., zpe = .true.
 /
