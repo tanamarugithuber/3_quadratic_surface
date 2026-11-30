@@ -82,6 +82,7 @@ module shape_mod
             procedure :: relative_area => shape_relative_area
             procedure :: volume => shape_volume
             procedure :: u_breaks => shape_u_breaks
+            procedure :: axially_symmetric => shape_axially_symmetric
     end type surface_shape
 
     abstract interface
@@ -142,6 +143,7 @@ module shape_mod
             procedure :: rho2 => three_QS_rho2
             procedure :: drho2_dz => three_QS_drho2_dz
             procedure :: u_breaks => three_QS_u_breaks
+            procedure :: axially_symmetric => three_QS_axially_symmetric
     end type three_QS_shape
 
     public :: ellipsoid_from_eps_gamma
@@ -554,6 +556,14 @@ module shape_mod
                   acos(max(-1.0_dp, min(1.0_dp, (this%z12(1) - zc) / h)))]
         end function three_QS_u_breaks
 
+        logical function three_QS_axially_symmetric(this) result(yes)
+            ! a 3QS shape is a body of revolution about z
+            ! 【目的】3QS 形状は z 軸のまわりの回転体なので .true.
+            implicit none
+            class(three_QS_shape), intent(in) :: this
+            yes = .true.
+        end function three_QS_axially_symmetric
+
         !==========================================================================
         ! shape-independent quantities
         !==========================================================================
@@ -603,6 +613,15 @@ module shape_mod
             real(dp), allocatable :: ub(:)
             allocate(ub(0))
         end function shape_u_breaks
+
+        logical function shape_axially_symmetric(this) result(yes)
+            ! default: not known to be a body of revolution about z. A shape that returns .true.
+            ! lets surface_sums (frldm_mod) use one azimuth for the outer surface point.
+            ! 【目的】z 軸まわりの回転体かどうか. 既定は .false. (epsilon, ellipsoid は従来どおり).
+            implicit none
+            class(surface_shape), intent(in) :: this
+            yes = .false.
+        end function shape_axially_symmetric
 
         subroutine u_quadrature(shape, n, u, w)
             ! n-point quadrature in u on [0, pi]: Gauss-Legendre on each piece between the break

@@ -189,11 +189,14 @@ module three_QS_calculation_mod
             type(nucleus_property), intent(in) :: nucleus
             integer, intent(out) :: error_code
             real(dp), intent(in), optional :: sigma1_start, sigma2_start
-            real(dp) :: epsilon = 1.0e-6_dp
-            integer :: max_iter = 10000
+            ! constants are parameters and delta has no initialiser: an initialised local
+            ! (real(dp) :: x = ...) has the implicit SAVE attribute, i.e. one copy shared by all
+            ! OpenMP threads, and delta is overwritten below (race in the parallel 3QS grid)
+            real(dp), parameter :: epsilon = 1.0e-6_dp
+            integer, parameter :: max_iter = 10000
             integer :: iter
             real(dp) :: Q2_cal_err(3), d_neck_cal_err(3)
-            real(dp) :: delta = 1.0e-6_dp
+            real(dp) :: delta
             real(dp) :: J_error(2,2), J_inv(2,2) ! Jacobian matrix and its inverse
 
             error_code = 0
@@ -277,7 +280,8 @@ module three_QS_calculation_mod
             real(dp), intent(out) :: Q2_err, d_neck_err
             real(dp) :: Q2_cal, d_neck_cal
             real(dp) :: s ! scaling factor for u
-            real(dp) :: p, q, solution1, solution2, a3_check, epsilon = 1.0e-6_dp
+            real(dp) :: p, q, solution1, solution2, a3_check
+            real(dp), parameter :: epsilon = 1.0e-6_dp
             real(dp) :: u, z_cm, volume
             real(dp) :: a_i(3), l_i(3), z_i(2), c_i_2(3), k_i(3), alpha_i(3), sigma_i(3)
             s = 1.0_dp

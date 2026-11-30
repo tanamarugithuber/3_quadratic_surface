@@ -461,12 +461,19 @@ module frldm_mod
             ! 外側の点 p は x, y >= 0 の 1/4 領域だけを回して 4 倍する (x, y の鏡映対称性.
             ! eps3 /= 0 では z の鏡映対称性がないので, z 方向は全部回す).
             ! s が小さいとき G は 3/2 + s^2/12 で展開して桁落ちを避ける.
+            ! 軸対称な形 (shape%axially_symmetric(), 3QS) では, 外側の点 p の内側の和は
+            ! 方位角 phi_j によらない (内側の phi の格子は 2 pi / nphi ずらしても同じ) ので,
+            ! 外側は phi_1 の 1 列だけを回して nphi 倍する (1/4 領域の nphi/4 列より nphi/4 倍速い).
+            ! For an axially symmetric shape the inner sum does not depend on the outer azimuth
+            ! (the phi grid is invariant under shifts by 2 pi / nphi): only the column j = 1 is used,
+            ! times nphi.
             class(surface_shape), intent(in) :: shape
             integer, intent(in) :: nu
             real(dp), intent(out) :: S1, S3
             real(dp), allocatable :: x(:, :), dS(:, :), tq(:), wq(:)
-            real(dp) :: sig, d, r(3), nrm(3), s
-            integer :: nphi, i, j, m, p, q
+            real(dp) :: sig, d, r(3), nrm(3), s, factor
+            integer :: nphi, i, j, m, p, q, p_end
+            logical :: axial
 
             nphi = 2 * nu
             allocate(tq(nu), wq(nu), x(3, nu * nphi), dS(3, nu * nphi))
@@ -482,12 +489,20 @@ module frldm_mod
                     dS(:, m) = nrm * wq(i) * (2.0_dp * pi / nphi)
                 end do
             end do
+            axial = shape%axially_symmetric()
+            if (axial) then
+                p_end = nu             ! points of the column j = 1 (phi = pi / nphi)
+                factor = real(nphi, dp)
+            else
+                p_end = m              ! quarter x, y >= 0
+                factor = 4.0_dp
+            end if
             S1 = 0.0_dp
             S3 = 0.0_dp
-            !$omp parallel do default(none) shared(x, dS, m) private(q, sig, d, s) &
+            !$omp parallel do default(none) shared(x, dS, m, p_end, axial) private(q, sig, d, s) &
             !$omp reduction(+:S1, S3) schedule(dynamic)
-            do p = 1, m
-                if (any(x(1:2, p) < 0.0_dp)) cycle
+            do p = 1, p_end
+                if (.not. axial .and. any(x(1:2, p) < 0.0_dp)) cycle
                 do q = 1, m
                     sig = norm2(x(:, p) - x(:, q))
                     d = dot_product(dS(:, p), dS(:, q))
@@ -501,8 +516,8 @@ module frldm_mod
                 end do
             end do
             !$omp end parallel do
-            S1 = 4.0_dp * S1
-            S3 = 4.0_dp * S3
+            S1 = factor * S1
+            S3 = factor * S3
         end subroutine surface_sums
 
 end module frldm_mod

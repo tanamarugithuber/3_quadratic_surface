@@ -334,6 +334,15 @@ contains
         !   4. shell_bcs_calculation_3QS -> E_shell + E_pair;  E_pot = E_mac + E_s+p
         ! Results are written to data/3QS_ZZZ_NNN.txt (one line per physical grid point).
         ! use_grid is not available for 3QS (grid_mod builds epsilon shapes); no zero-point energy.
+        !
+        ! OpenMP: the grid points are independent, so the loop runs in parallel over the points
+        ! (OMP_NUM_THREADS threads). The (Q2, eps_f1, eps_f2, alpha_g) points are taken in blocks
+        ! of n_block: step 1 runs in parallel over the block, steps 2-4 in parallel over its
+        ! (point, d_neck) pairs (schedule dynamic, the shapes take different times). Each thread
+        ! has its own calc, shape, frldm, mv and res. The results of a block are stored and
+        ! written in the serial order after the block, so the output file is the same as with
+        ! one thread. The OpenMP loops inside frldm_mod and ho_basis_mod run on one thread here
+        ! (nested parallelism is off by default).
         ! 【日本語】
         ! 【目的】3QS の 5 次元格子のうち入力範囲内の点で, 形状を作って E_mac (FRLDM) を計算する.
         ! 【手順】1. (Q2, eps_f1, eps_f2, alpha_g) ごとに initialize_three_QS で d_neck の 15 点を決める.
@@ -341,14 +350,30 @@ contains
         !            error_code /= 0 の点 (非物理的な形) は飛ばす.
         !         3. three_QS_shape_from で形状を作り, frldm_mod で E_mac を計算する.
         !         4. shell_bcs_calculation_3QS で E_shell + E_pair を計算し, E_pot = E_mac + E_s+p を書き出す.
+        ! 【並列化】格子点どうしは独立なので, 格子点について OpenMP で並列に計算する.
+        !         (Q2, eps_f1, eps_f2, alpha_g) の点を n_block 個ずつまとめ, 1. はその点について,
+        !         2.-4. は (点, d_neck) の組について並列に回す. calc, shape, frldm, mv, res はスレッドごと.
+        !         結果は配列にためて, ブロックごとに逐次と同じ順番で書き出す
+        !         (出力はスレッド数によらない).
         real(dp), intent(in) :: E_ref     ! E_gs + E_zp (ground_state_reference_3QS)
+        integer, parameter :: n_d = 15            ! d_neck values per (Q2, eps_f1, eps_f2, alpha_g)
+        integer, parameter :: n_block = 2048      ! (Q2, eps_f1, eps_f2, alpha_g) points per block
+        integer, parameter :: n_col = 9           ! stored results per shape (see r_blk below)
+        integer, parameter :: n_quad_3QS = 128
         type(nucleus_property) :: nucleus
         type(three_QS_calculation) :: calc
         type(three_QS_shape) :: shape
-        real(dp) :: d_grid(15), s1_start(15), s2_start(15), Q2_fm2
-        integer :: iq, i1, i2, ia, id, ierr, n_ok, n_skip, unit_out, ios_out
+        type(frldm_variables) :: frl
+        type(microscopic_variables) :: mvl
+        type(shell_bcs_result) :: resl
+        integer, allocatable :: pts(:,:)          ! pts(1:4, j) = (iq, i1, i2, ia) of point j
+        real(dp), allocatable :: d_blk(:,:), s1_blk(:,:), s2_blk(:,:), r_blk(:,:,:)
+        integer, allocatable :: st_blk(:,:)       ! 0: computed, 1: unphysical, 2: outside the d_neck range
+        logical, allocatable :: ok_init(:)
+        real(dp) :: Q2_fm2, t_start
+        integer :: iq, i1, i2, ia, id, ierr, n_ok, n_skip, unit_out, ios_out, n_pts, j, jb, m, b0, nb, n_thr
+        integer :: n_done, n_step                ! progress: (point, d_neck) pairs done in the block
         character(8) :: z_str, n_str
-        integer, parameter :: n_quad_3QS = 128
 
         if (use_grid) print '(a)', " note: use_grid is ignored for 3QS (B_1, B_3 from surface integrals)"
 
@@ -369,61 +394,144 @@ contains
                 "  E_pot-E_gs-E_zp[MeV]"
         end if
 
-        three_QS_verbose = .false.
-        n_ok = 0
-        n_skip = 0
-        frldm%verbose = .false.
-        print '(a)', "    Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2      E_mac[MeV]  E_s+p[MeV]  E_pot[MeV]" // &
-            "  E_pot-E_gs-E_zp[MeV]"
+        ! (Q2, eps_f1, eps_f2, alpha_g) points inside the input ranges, in the serial loop order
+        n_pts = 0
+        allocate(pts(4, 0))
         do iq = 1, size(Q2)
             if (Q2(iq) < Q2_min .or. Q2(iq) > Q2_max) cycle
-            Q2_fm2 = 100.0_dp * Q2(iq)**2
             do i1 = 1, size(eps_f1)
                 if (eps_f1(i1) < eps_f1_min .or. eps_f1(i1) > eps_f1_max) cycle
                 do i2 = 1, size(eps_f2)
                     if (eps_f2(i2) < eps_f2_min .or. eps_f2(i2) > eps_f2_max) cycle
                     do ia = 1, size(alpha_g)
                         if (alpha_g(ia) < alpha_g_min .or. alpha_g(ia) > alpha_g_max) cycle
-                        ierr = 0
-                        call calc%initialize_three_QS(Q2_fm2, alpha_g(ia), eps_f1(i1), eps_f2(i2), d_grid, &
-                            nucleus, ierr, s1_start, s2_start)
-                        if (ierr /= 0) then
-                            n_skip = n_skip + size(d_grid)
-                            cycle
-                        end if
-                        do id = 1, size(d_grid)
-                            if (d_grid(id) < d_neck_min .or. d_grid(id) > d_neck_max) cycle
-                            ierr = 0
-                            call calc%calculate_three_QS_parameters(Q2_fm2, d_grid(id), alpha_g(ia), eps_f1(i1), &
-                                eps_f2(i2), nucleus, ierr, s1_start(id), s2_start(id))
-                            if (ierr /= 0) then
-                                n_skip = n_skip + 1
-                                cycle
-                            end if
-                            shape = three_QS_shape_from(calc%a_i, calc%k_i, calc%l_i, calc%z_i)
-                            ! n_quad = 128: with the default 64 points the Richardson extrapolation of B_1
-                            ! leaves ~0.1 MeV of noise in E_mac along d for 3QS shapes (about 16x slower)
-                            call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm, n_quad=n_quad_3QS)
-                            ! microscopic part: same geometry, scaled to R_pot inside shell_bcs_calculation_3QS
-                            call shell_bcs_calculation_3QS(nucleus, mv, res, calc%a_i, calc%k_i, calc%l_i, &
-                                calc%z_i, n_gh, trim(pairing))
-                            n_ok = n_ok + 1
-                            print '(f9.3, f8.3, 3f8.3, f16.4, 2f12.4, f14.4)', Q2_fm2 / 100.0_dp, d_grid(id), &
-                                alpha_g(ia), eps_f1(i1), eps_f2(i2), frldm%E_frldm, res%e_micro, &
-                                frldm%E_frldm + res%e_micro, frldm%E_frldm + res%e_micro - E_ref
-                            if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, 4f14.4, f20.4)') &
-                                Q2_fm2 / 100.0_dp, d_grid(id), alpha_g(ia), eps_f1(i1), eps_f2(i2), &
-                                calc%sigma_i(1), calc%sigma_i(2), frldm%B_s, frldm%B_1, frldm%B_3, frldm%E_frldm, &
-                                res%e_shell, res%e_pair, frldm%E_frldm + res%e_micro, &
-                                frldm%E_frldm + res%e_micro - E_ref
-                        end do
+                        n_pts = n_pts + 1
                     end do
                 end do
             end do
         end do
+        deallocate(pts)
+        allocate(pts(4, n_pts))
+        j = 0
+        do iq = 1, size(Q2)
+            if (Q2(iq) < Q2_min .or. Q2(iq) > Q2_max) cycle
+            do i1 = 1, size(eps_f1)
+                if (eps_f1(i1) < eps_f1_min .or. eps_f1(i1) > eps_f1_max) cycle
+                do i2 = 1, size(eps_f2)
+                    if (eps_f2(i2) < eps_f2_min .or. eps_f2(i2) > eps_f2_max) cycle
+                    do ia = 1, size(alpha_g)
+                        if (alpha_g(ia) < alpha_g_min .or. alpha_g(ia) > alpha_g_max) cycle
+                        j = j + 1
+                        pts(:, j) = [iq, i1, i2, ia]
+                    end do
+                end do
+            end do
+        end do
+
+        n_thr = 1
+        !$ n_thr = omp_get_max_threads()
+        t_start = 0.0_dp
+        !$ t_start = omp_get_wtime()
+        print '(a, i0, a, i0, a)', " 3QS grid: ", n_pts, " (Q2, eps_f1, eps_f2, alpha_g) points x 15 d_neck, ", &
+            n_thr, " OpenMP threads"
+
+        three_QS_verbose = .false.
+        frldm%verbose = .false.
+        frl = frldm
+        mvl = mv
+        n_ok = 0
+        n_skip = 0
+        print '(a)', "    Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2      E_mac[MeV]  E_s+p[MeV]  E_pot[MeV]" // &
+            "  E_pot-E_gs-E_zp[MeV]"
+        do b0 = 1, n_pts, n_block
+            nb = min(n_block, n_pts - b0 + 1)
+            allocate(d_blk(n_d, nb), s1_blk(n_d, nb), s2_blk(n_d, nb), ok_init(nb))
+            allocate(st_blk(n_d, nb), r_blk(n_col, n_d, nb))
+
+            ! step 1: d_neck values and starting (sigma1, sigma2) for each point of the block
+            !$omp parallel do default(none) schedule(dynamic) &
+            !$omp private(jb, j, ierr, calc) &
+            !$omp shared(nb, b0, pts, Q2, alpha_g, eps_f1, eps_f2, nucleus, d_blk, s1_blk, s2_blk, ok_init)
+            do jb = 1, nb
+                j = b0 + jb - 1
+                ierr = 0
+                call calc%initialize_three_QS(100.0_dp * Q2(pts(1, j))**2, alpha_g(pts(4, j)), &
+                    eps_f1(pts(2, j)), eps_f2(pts(3, j)), d_blk(:, jb), nucleus, ierr, s1_blk(:, jb), s2_blk(:, jb))
+                ok_init(jb) = (ierr == 0)
+            end do
+            !$omp end parallel do
+
+            ! steps 2-4: one shape per (point, d_neck) pair
+            n_done = 0
+            n_step = max(1, (n_d * nb) / 100)
+            !$omp parallel do default(none) schedule(dynamic, 1) &
+            !$omp private(m, jb, j, id, ierr, Q2_fm2, calc, shape, resl) firstprivate(frl, mvl) &
+            !$omp shared(nb, b0, pts, Q2, alpha_g, eps_f1, eps_f2, nucleus, d_blk, s1_blk, s2_blk, ok_init, &
+            !$omp        st_blk, r_blk, d_neck_min, d_neck_max, n_gh, pairing, n_done, n_step, n_pts, t_start)
+            do m = 1, n_d * nb
+                jb = (m - 1) / n_d + 1
+                id = m - (jb - 1) * n_d
+                j = b0 + jb - 1
+                st_blk(id, jb) = 1
+                if (.not. ok_init(jb)) cycle
+                if (d_blk(id, jb) < d_neck_min .or. d_blk(id, jb) > d_neck_max) then
+                    st_blk(id, jb) = 2
+                    cycle
+                end if
+                Q2_fm2 = 100.0_dp * Q2(pts(1, j))**2
+                ierr = 0
+                call calc%calculate_three_QS_parameters(Q2_fm2, d_blk(id, jb), alpha_g(pts(4, j)), &
+                    eps_f1(pts(2, j)), eps_f2(pts(3, j)), nucleus, ierr, s1_blk(id, jb), s2_blk(id, jb))
+                if (ierr /= 0) cycle
+                shape = three_QS_shape_from(calc%a_i, calc%k_i, calc%l_i, calc%z_i)
+                ! n_quad = 128: with the default 64 points the Richardson extrapolation of B_1
+                ! leaves ~0.1 MeV of noise in E_mac along d for 3QS shapes (about 16x slower)
+                call frl%calculate_frldm_energy(nucleus, shape, frl%E_frldm, n_quad=n_quad_3QS)
+                ! microscopic part: same geometry, scaled to R_pot inside shell_bcs_calculation_3QS
+                call shell_bcs_calculation_3QS(nucleus, mvl, resl, calc%a_i, calc%k_i, calc%l_i, &
+                    calc%z_i, n_gh, trim(pairing))
+                r_blk(:, id, jb) = [calc%sigma_i(1), calc%sigma_i(2), frl%B_s, frl%B_1, frl%B_3, &
+                    frl%E_frldm, resl%e_shell, resl%e_pair, resl%e_micro]
+                st_blk(id, jb) = 0
+                ! progress (the results themselves are printed in order after the block)
+                !$omp critical (progress_3QS)
+                n_done = n_done + 1
+                if (mod(n_done, n_step) == 0) then
+                    !$ print '(a, i0, a, i0, a, i0, a, i0, a, f10.1, a)', " progress: block points ", b0, "-", &
+                    !$     b0 + nb - 1, " of ", n_pts, ", ", n_done, " shapes done, ", omp_get_wtime() - t_start, " s"
+                end if
+                !$omp end critical (progress_3QS)
+            end do
+            !$omp end parallel do
+
+            ! output in the serial order
+            do jb = 1, nb
+                j = b0 + jb - 1
+                iq = pts(1, j); i1 = pts(2, j); i2 = pts(3, j); ia = pts(4, j)
+                Q2_fm2 = 100.0_dp * Q2(iq)**2
+                do id = 1, n_d
+                    if (st_blk(id, jb) == 2) cycle
+                    if (st_blk(id, jb) == 1) then
+                        n_skip = n_skip + 1
+                        cycle
+                    end if
+                    n_ok = n_ok + 1
+                    associate (r => r_blk(:, id, jb))
+                        print '(f9.3, f8.3, 3f8.3, f16.4, 2f12.4, f14.4)', Q2_fm2 / 100.0_dp, d_blk(id, jb), &
+                            alpha_g(ia), eps_f1(i1), eps_f2(i2), r(6), r(9), r(6) + r(9), r(6) + r(9) - E_ref
+                        if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, 4f14.4, f20.4)') &
+                            Q2_fm2 / 100.0_dp, d_blk(id, jb), alpha_g(ia), eps_f1(i1), eps_f2(i2), &
+                            r(1), r(2), r(3), r(4), r(5), r(6), r(7), r(8), r(6) + r(9), r(6) + r(9) - E_ref
+                    end associate
+                end do
+            end do
+            if (ios_out == 0) flush(unit_out)
+            deallocate(d_blk, s1_blk, s2_blk, ok_init, st_blk, r_blk)
+        end do
         three_QS_verbose = .true.
         if (ios_out == 0) close(unit_out)
         print '(a, i0, a, i0, a)', " 3QS grid: ", n_ok, " shapes computed, ", n_skip, " unphysical points skipped"
+        !$ print '(a, f10.1, a)', " 3QS grid: wall time ", omp_get_wtime() - t_start, " s"
     end subroutine run_3QS_grid
 
     subroutine grid_search()
