@@ -69,12 +69,14 @@ program main
 
     ! 3QSかepsilonかの選択（input_first.nmlで指定）3QSをdefaultにしているが、epsilonを選択することも可能
     character(8) :: shape_type = '3QS'  ! '3QS' or 'epsilon'
-    real(dp) :: eps_f1[-0.2_dp,-0.15_dp,-0.1_dp,0.0_dp,&
-    0.1_dp,0.15_dp,0.2_dp,0.225_dp,0.25_dp,0.275_dp,0.3_dp,0.35_dp,&
-    0.4_dp,0.5_dp]
-    real(dp) :: eps_f2[-0.2_dp,-0.15_dp,-0.1_dp,0.0_dp,&
-    0.1_dp,0.15_dp,0.2_dp,0.225_dp,0.25_dp,0.275_dp,0.3_dp,0.35_dp,&
-    0.4_dp,0.5_dp]
+    ! PRC 79, 064304 (2009) Eq. (8)
+    real(dp) :: eps_f1(15) = [-0.2_dp, -0.15_dp, -0.1_dp, 0.0_dp, &
+        0.1_dp, 0.15_dp, 0.175_dp, 0.2_dp, 0.225_dp, 0.25_dp, 0.275_dp, 0.3_dp, 0.35_dp, &
+        0.4_dp, 0.5_dp]
+    ! PRC 79, 064304 (2009) Eq. (8)
+    real(dp) :: eps_f2(15) = [-0.2_dp, -0.15_dp, -0.1_dp, 0.0_dp, &
+        0.1_dp, 0.15_dp, 0.175_dp, 0.2_dp, 0.225_dp, 0.25_dp, 0.275_dp, 0.3_dp, 0.35_dp, &
+        0.4_dp, 0.5_dp]
     real(dp) :: alpha_g(35)
     real(dp) :: Q2(45)
     real(dp) :: d_neck(15)
