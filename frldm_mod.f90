@@ -298,7 +298,7 @@ module frldm_mod
 
         end subroutine calculate_b_1_b_3
 
-        subroutine calculate_frldm_energy(this, nucleus, shape, E_frldm, g_mod)
+        subroutine calculate_frldm_energy(this, nucleus, shape, E_frldm, g_mod, n_quad)
             !----------------------------
             ! FRLDM macroscopic energy, Eq. (62) of FRDM2012, as a contribution to the
             ! atomic mass excess (it includes M_H Z + M_n N):
@@ -333,6 +333,8 @@ module frldm_mod
             class(surface_shape), intent(in) :: shape
             real(dp), intent(out) :: E_frldm
             type(grid_type), intent(in), optional :: g_mod
+            ! Gauss-Legendre points of the double surface integrals for B_1, B_3 (default 64)
+            integer, intent(in), optional :: n_quad
             real(dp) :: Z, N, A, x_0, y_0, B1_0, B3_0
 
             Z = real(nucleus%Z, dp)
@@ -354,7 +356,7 @@ module frldm_mod
             if (present(g_mod)) then
                 call this%calculate_b_1_b_3(nucleus, g_mod)
             else
-                call this%calculate_b_1_b_3_surface(nucleus, shape)
+                call this%calculate_b_1_b_3_surface(nucleus, shape, n_quad)
             end if
 
             this%E_mass = M_H * Z + M_n * N

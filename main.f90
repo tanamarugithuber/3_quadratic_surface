@@ -301,6 +301,7 @@ contains
         real(dp) :: d_grid(15), s1_start(15), s2_start(15), Q2_fm2
         integer :: iq, i1, i2, ia, id, ierr, n_ok, n_skip, unit_out, ios_out
         character(8) :: z_str, n_str
+        integer, parameter :: n_quad_3QS = 128
 
         if (use_grid) print '(a)', " note: use_grid is ignored for 3QS (B_1, B_3 from surface integrals)"
 
@@ -351,7 +352,9 @@ contains
                                 cycle
                             end if
                             shape = three_QS_shape_from(calc%a_i, calc%k_i, calc%l_i, calc%z_i)
-                            call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm)
+                            ! n_quad = 128: with the default 64 points the Richardson extrapolation of B_1
+                            ! leaves ~0.1 MeV of noise in E_mac along d for 3QS shapes (about 16x slower)
+                            call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm, n_quad=n_quad_3QS)
                             n_ok = n_ok + 1
                             print '(f9.3, f8.3, 3f8.3, f16.4)', Q2_fm2 / 100.0_dp, d_grid(id), alpha_g(ia), &
                                 eps_f1(i1), eps_f2(i2), frldm%E_frldm
