@@ -1,0 +1,6 @@
+&frldm_input
+  Z = 110, N = 148,
+  shape_type = '3QS'
+  pairing = 'LN',
+  n_gh = 44
+/

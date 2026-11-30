@@ -67,6 +67,20 @@ program main
     implicit none
     integer, parameter :: dp = real64
 
+    ! 3QSかepsilonかの選択（input_first.nmlで指定）3QSをdefaultにしているが、epsilonを選択することも可能
+    character(8) :: shape_type = '3QS'  ! '3QS' or 'epsilon'
+    real(dp) :: eps_f1[-0.2_dp,-0.15_dp,-0.1_dp,0.0_dp,&
+    0.1_dp,0.15_dp,0.2_dp,0.225_dp,0.25_dp,0.275_dp,0.3_dp,0.35_dp,&
+    0.4_dp,0.5_dp]
+    real(dp) :: eps_f2[-0.2_dp,-0.15_dp,-0.1_dp,0.0_dp,&
+    0.1_dp,0.15_dp,0.2_dp,0.225_dp,0.25_dp,0.275_dp,0.3_dp,0.35_dp,&
+    0.4_dp,0.5_dp]
+    real(dp) :: alpha_g(35)
+    real(dp) :: Q2(45)
+    real(dp) :: d_neck(15)
+    integer :: i_num, error_code
+
+
     ! 入力変数 (namelist &frldm_input) と既定値 (208Pb, 球形):
     !   Z, N        : 陽子数, 中性子数
     !   eps2, gamma_deg, eps3, eps4, eps6 : 変形 (gamma は度). eps1 は eps3 から重心条件で決まる
@@ -95,9 +109,14 @@ program main
     real(dp) :: eps4_min = -0.12_dp, eps4_max = 0.12_dp, d_eps4 = 0.04_dp
     real(dp) :: eps3_max = 0.20_dp, eps6_min = -0.08_dp, eps6_max = 0.08_dp
     real(dp) :: d_eps = 0.01_dp, d_eps_start = 0.04_dp
+    namelist /first_input/ Z, N, shape_type, pairing, n_gh, use_grid, h, n_times, search, search_method, &
+                            Q2_min, Q2_max, d_neck_min, d_neck_max, alpha_g_min, alpha_g_max, eps_f1_min, &
+                            eps_f1_max, eps_f2_min, eps_f2_max, E_bind, make_table
+
     namelist /frldm_input/ Z, N, eps2, gamma_deg, eps3, eps4, eps6, pairing, n_gh, use_grid, h, n_times, &
                            search, search_method, eps2_min, eps2_max, d_eps2, eps4_min, eps4_max, d_eps4, &
                            eps3_max, eps6_min, eps6_max, d_eps, d_eps_start, n_gh_search, zpe, make_table
+    
 
     character(256) :: file_name
     logical :: exists
@@ -115,84 +134,126 @@ program main
     real(dp) :: E_bind, B_A, E_zp, M_th, e_mac_out, e_sp_out
 
     call system_clock(t1)
-
-    file_name = 'input.nml'
+    ! select the parametrisation (3QS or epsilon) and the shape calculation module
+    file_name = 'input_first.nml'
     if (command_argument_count() >= 1) call get_command_argument(1, file_name)
     inquire(file=trim(file_name), exist=exists)
     if (exists) then
         open(newunit=unit, file=trim(file_name), status='old', action='read')
-        read(unit, nml=frldm_input, iostat=ios)
+        read(unit, nml=first_input, iostat=ios)
         close(unit)
-        if (ios /= 0) stop "main: error reading namelist &frldm_input"
+        if (ios /= 0) stop "main: error reading namelist &first_input"
         print '(a, a)', " input: ", trim(file_name)
     else
         print '(a, a, a)', " input: ", trim(file_name), " not found, defaults used"
     end if
 
-    if (search) then
-        n_gh_final = n_gh
-        if (n_gh_search > 0) n_gh = n_gh_search
-        if (search_method == 'grid') then
-            call grid_search()
-        else if (search_method == 'pattern') then
-            call pattern_search()
-        else
-            stop "main: search_method must be 'pattern' or 'grid'"
-        end if
-        n_gh = n_gh_final
-    end if
+    ! do the calculation of the mass and binding energy of the nucleus
+    select case (shape_type)
+    case ('3QS')
+        print '(a)', " 3QS parametrisation selected"
+        ! set the input parameters for the 3QS shape calculation. epsf1, epsf2 are already set in the first_input namelist
+        ! alpha_g, Q2, d_neck are set to the default values in the 3QS shape calculation module
 
-    call calculate(eps2, gamma_deg, eps3, eps4, eps6, .true., e_pot)
-    ! E_mac, E_s+p of the final shape: add_zero_point overwrites frldm and res
-    e_mac_out = frldm%E_frldm
-    e_sp_out = res%e_micro
-    if (zpe) then
-        call add_zero_point(e_pot, E_zp, M_th, E_bind, B_A)
-    else
-        E_zp = 0.0_dp
-        M_th = e_pot
-        E_bind = M_H * Z + M_n * N - M_th
-        B_A = E_bind / (Z + N)
-    end if
+        ! set alpha_g
+        do i_num = 1, 35
+            alpha_g(i_num) = -0.02_dp + 0.02_dp * real(i_num - 1, dp)
+        end do
 
-    ! Output the data to a file
-    write(*,*) "Writing results to text file..."
-    write(Z_num, '(I3.3)') Z
-    write(N_num, '(I3.3)') N
-    ! the files go to data/ under the current directory; if it does not exist, nothing is written
-    open(newunit=unit, file="data/results"//trim(Z_num)//"_"//trim(N_num)//".txt", status="replace", &
-         action="write", iostat=ios)
-    if (ios /= 0) then
-        write(*,*) "warning: cannot open data/results"//trim(Z_num)//"_"//trim(N_num)//".txt (no data directory?)"
-    else
-        write(unit,*) "Z = ", Z
-        write(unit,*) " N = ", N
-        write(unit,*) " eps2 = ", eps2
-        write(unit,*) " eps3 = ", eps3
-        write(unit,*) " eps4 = ", eps4
-        write(unit,*) " eps6 = ", eps6
-        write(unit,*) " E_mac = ", e_mac_out
-        write(unit,*) " E_shell + E_pair = ", e_sp_out
-        write(unit,*) " E_zp = ", E_zp
-        write(unit,*) " M_th = ", M_th
-        write(unit,*) " B = ", E_bind
-        write(unit,*) " B / A = ", B_A
-        close(unit)
-        write(*,*) "Results written to data/results"//trim(Z_num)//"_"//trim(N_num)//".txt"
-    end if
-    if (make_table) then
-        open(newunit=unit, file="data/data_table.txt", status="unknown", position="append", action="write", &
-             iostat=ios)
-        if (ios /= 0) then
-            write(*,*) "warning: cannot open data/data_table.txt (no data directory?)"
-        else
-            write(unit,*) Z, N, eps2, eps3, eps4, eps6, e_mac_out, e_sp_out, E_zp, M_th, E_bind, B_A
+        do i_num = 1, 45
+            Q2(i_num) = 0.0_dp + real(i_num - 1, dp) * 10.0_dp/45.0_dp
+        end do
+
+        d_neck(:) = 0.0_dp
+
+
+
+
+    case ('epsilon')
+        print '(a)', " epsilon parametrisation selected"
+        file_name = 'input.nml'
+        if (command_argument_count() >= 1) call get_command_argument(1, file_name)
+        inquire(file=trim(file_name), exist=exists)
+        if (exists) then
+            open(newunit=unit, file=trim(file_name), status='old', action='read')
+            read(unit, nml=frldm_input, iostat=ios)
             close(unit)
-            write(*,*) "Results appended to data/data_table.txt"
+            if (ios /= 0) stop "main: error reading namelist &frldm_input"
+            print '(a, a)', " input: ", trim(file_name)
+        else
+            print '(a, a, a)', " input: ", trim(file_name), " not found, defaults used"
         end if
-    end if
 
-    write(*,*) "Finished to calculate the mass of the nucleus."
+        if (search) then
+            n_gh_final = n_gh
+            if (n_gh_search > 0) n_gh = n_gh_search
+            if (search_method == 'grid') then
+                call grid_search()
+            else if (search_method == 'pattern') then
+                call pattern_search()
+            else
+                stop "main: search_method must be 'pattern' or 'grid'"
+            end if
+            n_gh = n_gh_final
+        end if
+
+        call calculate(eps2, gamma_deg, eps3, eps4, eps6, .true., e_pot)
+        ! E_mac, E_s+p of the final shape: add_zero_point overwrites frldm and res
+        e_mac_out = frldm%E_frldm
+        e_sp_out = res%e_micro
+        if (zpe) then
+            call add_zero_point(e_pot, E_zp, M_th, E_bind, B_A)
+        else
+            E_zp = 0.0_dp
+            M_th = e_pot
+            E_bind = M_H * Z + M_n * N - M_th
+            B_A = E_bind / (Z + N)
+        end if
+
+        ! Output the data to a file
+        write(*,*) "Writing results to text file..."
+        write(Z_num, '(I3.3)') Z
+        write(N_num, '(I3.3)') N
+        ! the files go to data/ under the current directory; if it does not exist, nothing is written
+        open(newunit=unit, file="data/results"//trim(Z_num)//"_"//trim(N_num)//".txt", status="replace", &
+            action="write", iostat=ios)
+        if (ios /= 0) then
+            write(*,*) "warning: cannot open data/results"//trim(Z_num)//"_"//trim(N_num)//".txt (no data directory?)"
+        else
+            write(unit,*) "Z = ", Z
+            write(unit,*) " N = ", N
+            write(unit,*) " eps2 = ", eps2
+            write(unit,*) " eps3 = ", eps3
+            write(unit,*) " eps4 = ", eps4
+            write(unit,*) " eps6 = ", eps6
+            write(unit,*) " E_mac = ", e_mac_out
+            write(unit,*) " E_shell + E_pair = ", e_sp_out
+            write(unit,*) " E_zp = ", E_zp
+            write(unit,*) " M_th = ", M_th
+            write(unit,*) " B = ", E_bind
+            write(unit,*) " B / A = ", B_A
+            close(unit)
+            write(*,*) "Results written to data/results"//trim(Z_num)//"_"//trim(N_num)//".txt"
+        end if
+        if (make_table) then
+            open(newunit=unit, file="data/data_table.txt", status="unknown", position="append", action="write", &
+                iostat=ios)
+            if (ios /= 0) then
+                write(*,*) "warning: cannot open data/data_table.txt (no data directory?)"
+            else
+                write(unit,*) Z, N, eps2, eps3, eps4, eps6, e_mac_out, e_sp_out, E_zp, M_th, E_bind, B_A
+                close(unit)
+                write(*,*) "Results appended to data/data_table.txt"
+            end if
+        end if
+
+        write(*,*) "Finished to calculate the mass of the nucleus."
+
+    case default
+        stop "main: shape_type must be '3QS' or 'epsilon'"
+    end select
+
+    
 
     call system_clock(t2, t_rate, t_max)
     if (t1 > t2) then

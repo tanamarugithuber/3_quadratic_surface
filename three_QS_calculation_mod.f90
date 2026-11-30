@@ -422,5 +422,32 @@ module three_QS_calculation_mod
             end if
         end subroutine solve_two_power_equation
 
+        subroutine initialize_three_QS(this, Q2, alpha_g, eps_f1, eps_f2, d_neck, nucleus, error_code)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            real(dp), intent(in) :: Q2, alpha_g, eps_f1, eps_f2
+            real(dp), intent(inout) :: d_neck(15)
+            type(nucleus_property), intent(in) :: nucleus
+            integer, intent(inout) :: error_code
+            integer :: i
+            real(dp) :: sigma2(30)
+
+            ! Initialize the three_QS_calculation object with the given parameters
+            this%Q2 = Q2
+            this%alpha_g = alpha_g
+            this%eps_f1 = eps_f1
+            this%eps_f2 = eps_f2
+            
+            ! determine the range of d_neck based on the sigma_i(2) and the nucleus properties
+            ! set the sigma2 in the range of -10^(-3 + 0.5/3 * (i-1)) for i = 1 to 30 logarithmically spaced values
+            sigma2 = 0.0_dp
+            do i = 1, 30
+                sigma2(i) = -10.0_dp**(-3.0_dp + 0.50_dp /3.0_dp * real(i - 1, dp))  
+            end do
+            
+
+
+        end subroutine initialize_three_QS
+
 
 end module three_QS_calculation_mod
