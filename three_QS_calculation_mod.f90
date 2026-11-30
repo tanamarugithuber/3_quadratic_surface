@@ -46,6 +46,7 @@ module three_QS_calculation_mod
         ! procedure :: integrate_3QS
         procedure :: calculate_sigma1_sigma2
         procedure :: calculate_Q2_d_neck
+        procedure :: initialize_three_QS
 
     end type three_QS_calculation
 
@@ -122,12 +123,15 @@ module three_QS_calculation_mod
         !---------------------------------------------------------------------------
         ! Subroutine to calculate the parameters of three quadratic surfaces
         !---------------------------------------------------------------------------
-        subroutine calculate_three_QS_parameters(this, Q2, d_neck, alpha_g, eps_f1, eps_f2, nucleus, error_code)
+        subroutine calculate_three_QS_parameters(this, Q2, d_neck, alpha_g, eps_f1, eps_f2, nucleus, error_code, &
+            sigma1_start, sigma2_start)
             implicit none
             class(three_QS_calculation), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
             real(dp), intent(in) :: Q2, d_neck, alpha_g, eps_f1, eps_f2
             integer, intent(inout) :: error_code
+            ! optional Newton starting values (e.g. sigma1_out, sigma2_out of initialize_three_QS)
+            real(dp), intent(in), optional :: sigma1_start, sigma2_start
             error_code = 0
             this%Q2 = Q2
             this%d_neck = d_neck
@@ -137,7 +141,7 @@ module three_QS_calculation_mod
 
             ! Calculate the parameters of three quadratic surfaces based on the nucleus properties
             call this%calculate_easily_determine_parameters()
-            call this%calculate_sigma1_sigma2(nucleus,error_code)
+            call this%calculate_sigma1_sigma2(nucleus, error_code, sigma1_start, sigma2_start)
             if (error_code /= 0) then
                 print *, "Error occurred in calculate_sigma1_sigma2.", &
                     "It may indicate that the parametr set is not physically meaningful."
@@ -176,11 +180,12 @@ module three_QS_calculation_mod
 
 
 
-        subroutine calculate_sigma1_sigma2(this, nucleus, error_code)
+        subroutine calculate_sigma1_sigma2(this, nucleus, error_code, sigma1_start, sigma2_start)
             implicit none
             class(three_QS_calculation), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
             integer, intent(out) :: error_code
+            real(dp), intent(in), optional :: sigma1_start, sigma2_start
             real(dp) :: epsilon = 1.0e-6_dp
             integer :: max_iter = 10000
             integer :: iter
@@ -195,6 +200,8 @@ module three_QS_calculation_mod
             ! This is a placeholder for the actual implementation
             this%sigma_i(1) = this%sigma_1t  ! Placeholder value for sigma1
             this%sigma_i(2) = -0.5_dp
+            if (present(sigma1_start)) this%sigma_i(1) = sigma1_start
+            if (present(sigma2_start)) this%sigma_i(2) = sigma2_start
             do iter = 1, max_iter
                 ! This is a placeholder for the actual implementation
                 ! Update this%sigma_i(1) and this%sigma_i(2) based on the Newton method
@@ -429,32 +436,222 @@ module three_QS_calculation_mod
             end if
         end subroutine solve_two_power_equation
 
-        subroutine initialize_three_QS(this, Q2, alpha_g, eps_f1, eps_f2, d_neck, nucleus, error_code)
+        !---------------------------------------------------------------------------
+        ! Determine the d_neck grid (15 values) for fixed (Q2, alpha_g, eps_f1, eps_f2).
+        !   1. scan sigma2 = -10^t (t = -3 ... 2, log spaced, n_scan points). For each
+        !      sigma2, sigma1 is solved by 1D Newton so that Q2 is reproduced
+        !      (warm start from the previous sigma2).
+        !   2. d is monotonic in sigma2, so d_max = d at the valid point closest to
+        !      sigma2 = 0-, and d_min = d at the most negative valid sigma2. If the
+        !      shape becomes invalid on the way (e.g. a3^2 < 0 for sigma1 > sigma1t),
+        !      the boundary is refined by bisection.
+        !   3. d_neck(1:15) = equally spaced values from d_max to d_min.
+        ! Optional outputs sigma1_out, sigma2_out are (sigma1, sigma2) for each d_neck(j),
+        ! linearly interpolated from the scan table, usable as starting values.
+        ! error_code /= 0 if no valid shape exists for this (Q2, alpha_g, eps_f1, eps_f2).
+        !---------------------------------------------------------------------------
+        subroutine initialize_three_QS(this, Q2, alpha_g, eps_f1, eps_f2, d_neck, nucleus, error_code, &
+            sigma1_out, sigma2_out)
             implicit none
             class(three_QS_calculation), intent(inout) :: this
             real(dp), intent(in) :: Q2, alpha_g, eps_f1, eps_f2
             real(dp), intent(inout) :: d_neck(15)
             type(nucleus_property), intent(in) :: nucleus
             integer, intent(inout) :: error_code
-            integer :: i
-            real(dp) :: sigma2(30)
+            real(dp), intent(out), optional :: sigma1_out(15), sigma2_out(15)
+            integer, parameter :: n_scan = 30, n_d = 15
+            real(dp), parameter :: t_min = -3.0_dp, t_max = 2.0_dp
+            integer :: i, j, k, i_first, i_last, ierr, n_valid
+            real(dp) :: sigma2(n_scan), sigma1_scan(n_scan), d_scan(n_scan)
+            logical :: valid(n_scan)
+            real(dp) :: s1, s1_guess, d, s2_lo, s2_hi, s2_mid, s1_lo, s1_mid, d_lo, d_mid
+            real(dp) :: d_max, d_min, w
+            ! table used for interpolation (valid points only, d decreasing)
+            real(dp) :: tab_d(n_scan + 1), tab_s1(n_scan + 1), tab_s2(n_scan + 1)
 
+            error_code = 0
             ! Initialize the three_QS_calculation object with the given parameters
             this%Q2 = Q2
             this%alpha_g = alpha_g
             this%eps_f1 = eps_f1
             this%eps_f2 = eps_f2
-            
-            ! determine the range of d_neck based on the sigma_i(2) and the nucleus properties
-            ! set the sigma2 in the range of -10^(-3 + 0.5/3 * (i-1)) for i = 1 to 30 logarithmically spaced values
-            sigma2 = 0.0_dp
-            do i = 1, 30
-                sigma2(i) = -10.0_dp**(-3.0_dp + 0.50_dp /3.0_dp * real(i - 1, dp))  
-            end do
-            
+            call this%calculate_easily_determine_parameters()
 
+            ! sigma2 = -10^t, t = t_min ... t_max logarithmically spaced (-1e-3 ... -100)
+            do i = 1, n_scan
+                sigma2(i) = -10.0_dp**(t_min + (t_max - t_min) * real(i - 1, dp) / real(n_scan - 1, dp))
+            end do
+
+            ! 1. scan
+            valid(:) = .false.
+            sigma1_scan(:) = 0.0_dp
+            d_scan(:) = 0.0_dp
+            s1_guess = this%sigma_1t
+            do i = 1, n_scan
+                call solve_sigma1_for_Q2(this, nucleus, sigma2(i), s1_guess, s1, d, ierr)
+                if (ierr == 0) then
+                    valid(i) = .true.
+                    sigma1_scan(i) = s1
+                    d_scan(i) = d
+                    s1_guess = s1      ! warm start for the next sigma2
+                end if
+            end do
+
+            n_valid = count(valid)
+            if (n_valid == 0) then
+                print *, "initialize_three_QS: no valid shape for this (Q2, alpha_g, eps_f1, eps_f2)."
+                error_code = 1
+                return
+            end if
+
+            ! valid points closest to sigma2 = 0- (d_max) and most negative (d_min)
+            i_first = 0
+            do i = 1, n_scan
+                if (valid(i)) then
+                    i_first = i
+                    exit
+                end if
+            end do
+            i_last = i_first
+            do i = i_first + 1, n_scan
+                if (.not. valid(i)) exit
+                i_last = i
+            end do
+
+            k = 0
+            do i = i_first, i_last
+                k = k + 1
+                tab_d(k) = d_scan(i)
+                tab_s1(k) = sigma1_scan(i)
+                tab_s2(k) = sigma2(i)
+            end do
+
+            ! 2. refine the lower boundary by bisection if the shape becomes invalid there
+            if (i_last < n_scan) then
+                s2_hi = sigma2(i_last)          ! valid
+                s2_lo = sigma2(i_last + 1)      ! invalid
+                s1_lo = sigma1_scan(i_last)
+                d_lo = d_scan(i_last)
+                do j = 1, 40
+                    s2_mid = 0.5_dp * (s2_lo + s2_hi)
+                    call solve_sigma1_for_Q2(this, nucleus, s2_mid, s1_lo, s1_mid, d_mid, ierr)
+                    if (ierr == 0) then
+                        s2_hi = s2_mid
+                        s1_lo = s1_mid
+                        d_lo = d_mid
+                    else
+                        s2_lo = s2_mid
+                    end if
+                    if (abs(s2_hi - s2_lo) < 1.0e-8_dp * max(1.0_dp, abs(s2_hi))) exit
+                end do
+                k = k + 1
+                tab_d(k) = d_lo
+                tab_s1(k) = s1_lo
+                tab_s2(k) = s2_hi
+            end if
+
+            d_max = tab_d(1)
+            d_min = tab_d(k)
+            if (d_max < d_min) then
+                print *, "initialize_three_QS: d is not decreasing with sigma2. Check the shape."
+                error_code = 1
+                return
+            end if
+
+            ! 3. equally spaced d_neck values from d_max to d_min
+            do j = 1, n_d
+                d_neck(j) = d_max - (d_max - d_min) * real(j - 1, dp) / real(n_d - 1, dp)
+            end do
+
+            ! optional starting values (sigma1, sigma2) for each d_neck(j)
+            if (present(sigma1_out) .or. present(sigma2_out)) then
+                do j = 1, n_d
+                    if (k == 1) then
+                        i = 1
+                        w = 0.0_dp
+                    else
+                        i = 1
+                        do while (i < k - 1 .and. tab_d(i + 1) > d_neck(j))
+                            i = i + 1
+                        end do
+                        if (abs(tab_d(i) - tab_d(i + 1)) > 0.0_dp) then
+                            w = (tab_d(i) - d_neck(j)) / (tab_d(i) - tab_d(i + 1))
+                        else
+                            w = 0.0_dp
+                        end if
+                        w = min(max(w, 0.0_dp), 1.0_dp)
+                    end if
+                    if (present(sigma1_out)) then
+                        if (k == 1) then
+                            sigma1_out(j) = tab_s1(1)
+                        else
+                            sigma1_out(j) = (1.0_dp - w) * tab_s1(i) + w * tab_s1(i + 1)
+                        end if
+                    end if
+                    if (present(sigma2_out)) then
+                        if (k == 1) then
+                            sigma2_out(j) = tab_s2(1)
+                        else
+                            sigma2_out(j) = (1.0_dp - w) * tab_s2(i) + w * tab_s2(i + 1)
+                        end if
+                    end if
+                end do
+            end if
 
         end subroutine initialize_three_QS
+
+        !---------------------------------------------------------------------------
+        ! For fixed sigma2, solve sigma1 by 1D Newton (finite-difference derivative)
+        ! so that the calculated Q2 equals this%Q2. Returns sigma1 and d = 2 a3.
+        ! ierr /= 0 if the shape is invalid or Newton does not converge.
+        !---------------------------------------------------------------------------
+        subroutine solve_sigma1_for_Q2(this, nucleus, sigma2, sigma1_guess, sigma1, d, ierr)
+            implicit none
+            class(three_QS_calculation), intent(inout) :: this
+            type(nucleus_property), intent(in) :: nucleus
+            real(dp), intent(in) :: sigma2, sigma1_guess
+            real(dp), intent(out) :: sigma1, d
+            integer, intent(out) :: ierr
+            integer, parameter :: max_iter = 100
+            real(dp), parameter :: tol = 1.0e-8_dp, h = 1.0e-6_dp
+            real(dp) :: f0, f1, d0, d1, step
+            integer :: iter, e0, e1
+
+            ierr = 0
+            sigma1 = sigma1_guess
+            d = 0.0_dp
+            do iter = 1, max_iter
+                ! calculate_Q2_d_neck stores the shape in this% only when the
+                ! arguments equal this%sigma_i(1:2), so set them first
+                this%sigma_i(1) = sigma1
+                this%sigma_i(2) = sigma2
+                e0 = 0
+                call this%calculate_Q2_d_neck(nucleus, sigma1, sigma2, f0, d0, e0)
+                if (e0 /= 0) then
+                    ierr = 1
+                    return
+                end if
+                if (abs(f0) < tol) then
+                    d = this%d_neck_cal
+                    return
+                end if
+                e1 = 0
+                call this%calculate_Q2_d_neck(nucleus, sigma1 + h, sigma2, f1, d1, e1)
+                if (e1 /= 0 .or. f1 == f0) then
+                    ierr = 1
+                    return
+                end if
+                step = f0 * h / (f1 - f0)
+                ! limit the step so that Newton does not jump far outside the valid region
+                step = sign(min(abs(step), 0.5_dp), step)
+                sigma1 = sigma1 - step
+                if (sigma1 <= 0.0_dp) then
+                    ierr = 1
+                    return
+                end if
+            end do
+            ierr = 1
+        end subroutine solve_sigma1_for_Q2
 
 
 end module three_QS_calculation_mod
