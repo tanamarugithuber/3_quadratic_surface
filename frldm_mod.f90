@@ -4,7 +4,7 @@ module frldm_mod
     use constant_mod, only: e2, pi
     use nucleus_mod, only: nucleus_property
     use grid_mod, only: grid_type
-    use shape_mod, only: surface_shape, gauss_legendre
+    use shape_mod, only: surface_shape, u_quadrature
     use hockney_mod, only: hockney_coulomb, hockney_yukawa, hockney_exp
     implicit none
     private
@@ -468,14 +468,16 @@ module frldm_mod
 
             nphi = 2 * nu
             allocate(tq(nu), wq(nu), x(3, nu * nphi), dS(3, nu * nphi))
-            call gauss_legendre(nu, tq, wq)
+            ! u nodes/weights on [0, pi]: Gauss-Legendre, split where the surface curvature jumps
+            ! (shape%u_breaks, e.g. z_1, z_2 of 3QS); identical to plain Gauss-Legendre otherwise
+            call u_quadrature(shape, nu, tq, wq)
             m = 0
             do j = 1, nphi
                 do i = 1, nu
                     m = m + 1
-                    call shape%eval(0.5_dp * pi * (tq(i) + 1.0_dp), 2.0_dp * pi * (j - 0.5_dp) / nphi, r, nrm)
+                    call shape%eval(tq(i), 2.0_dp * pi * (j - 0.5_dp) / nphi, r, nrm)
                     x(:, m) = r
-                    dS(:, m) = nrm * (0.5_dp * pi * wq(i)) * (2.0_dp * pi / nphi)
+                    dS(:, m) = nrm * wq(i) * (2.0_dp * pi / nphi)
                 end do
             end do
             S1 = 0.0_dp

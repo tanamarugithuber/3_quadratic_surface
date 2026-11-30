@@ -38,6 +38,7 @@ $FC -c ho_basis_mod.f90
 $FC -c potential_gh_mod.f90
 $FC -c shell_bcs_mod.f90
 $FC -c zero_point_mod.f90
+$FC -c three_QS_calculation_mod.f90
 $FC -c main.f90
 
 $FC \
@@ -52,6 +53,7 @@ $FC \
     potential_gh_mod.o \
     shell_bcs_mod.o \
     zero_point_mod.o \
+    three_QS_calculation_mod.o \
     main.o \
     $LIBS \
     -o main.exe
