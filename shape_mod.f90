@@ -3,6 +3,10 @@ module shape_mod
     ! Sharp generating shapes of the nucleus
     !
     !   ellipsoid_shape : triaxial ellipsoid with semi-axes R_x, R_y, R_z
+    !   three_QS_shape  : three-quadratic-surface (3QS) parameterization, axially symmetric about z
+    !                     (Nix, Nucl. Phys. A130 (1969) 241; Moller et al., PRC 79 (2009) 064304, Eq. (2)).
+    !                     The geometry (a_i, k_i = a_i^2/c_i^2, l_i, z_1, z_2) is computed beforehand
+    !                     by three_QS_calculation_mod and passed to three_QS_shape_from.
     !   epsilon_shape   : Nilsson perturbed-spheroid (epsilon) parameterization with
     !                     eps2, gamma, eps3, eps4, eps6 (Moller et al., ADNDT 109-110 (2016), Eqs. (17)-(25));
     !                     eps1 is fixed by the centre-of-mass condition (Notes added in proof, p. 35)
@@ -77,6 +81,7 @@ module shape_mod
             procedure :: extent => shape_extent
             procedure :: relative_area => shape_relative_area
             procedure :: volume => shape_volume
+            procedure :: u_breaks => shape_u_breaks
     end type surface_shape
 
     abstract interface
@@ -117,9 +122,33 @@ module shape_mod
             procedure :: F_value => epsilon_F
     end type epsilon_shape
 
+    ! 3QS:  rho^2(z) = a_i^2 - k_i (z - l_i)^2,  k_i = a_i^2 / c_i^2
+    !   i = 1 (left end body)  for z_min <= z < z_1,   z_min = l_1 - c_1
+    !   i = 3 (middle / neck)  for z_1 <= z <= z_2
+    !   i = 2 (right end body) for z_2 < z <= z_max,  z_max = l_2 + c_2
+    ! 【日本語】3QS 形状. z 軸まわりに軸対称で, 半径の 2 乗 rho^2(z) が 3 つの 2 次式でつながる.
+    ! a, k, l, z1, z2 は three_QS_calculation_mod で (Q2, d, alpha_g, eps_f1, eps_f2) から先に計算しておき,
+    ! three_QS_shape_from に渡す (このモジュールは Newton 法などの計算をしない).
+    type, extends(surface_shape), public :: three_QS_shape
+        real(dp) :: a(3) = 0.0_dp      ! fm, transverse semi-axes a_1, a_2, a_3
+        real(dp) :: k(3) = 0.0_dp      ! a_i^2 / c_i^2 (k_3 < 0: neck, k_3 > 0: no neck)
+        real(dp) :: l(3) = 0.0_dp      ! fm, centres l_1, l_2, l_3
+        real(dp) :: z12(2) = 0.0_dp    ! fm, junctions z_1, z_2
+        real(dp) :: z_min = 0.0_dp     ! fm, left tip  l_1 - c_1
+        real(dp) :: z_max = 0.0_dp     ! fm, right tip l_2 + c_2
+        contains
+            procedure :: eval => three_QS_eval
+            procedure :: inside => three_QS_inside
+            procedure :: rho2 => three_QS_rho2
+            procedure :: drho2_dz => three_QS_drho2_dz
+            procedure :: u_breaks => three_QS_u_breaks
+    end type three_QS_shape
+
     public :: ellipsoid_from_eps_gamma
+    public :: three_QS_shape_from
     public :: epsilon_shape_from
     public :: gauss_legendre
+    public :: u_quadrature
 
     contains
 
@@ -392,6 +421,140 @@ module shape_mod
         end function epsilon_inside
 
         !==========================================================================
+        ! three quadratic surfaces (3QS)
+        !==========================================================================
+
+        function three_QS_shape_from(a, k, l, z12, scale) result(shape)
+            !---------------------------
+            ! 3QS shape from the geometry computed by three_QS_calculation_mod
+            !   a(3) [fm], k(3) = a_i^2/c_i^2, l(3) [fm], z12(2) = (z_1, z_2) [fm]
+            ! (calc%a_i, calc%k_i, calc%l_i, calc%z_i). The centre of mass must already be at z = 0.
+            ! scale (optional): all lengths are multiplied by scale (k is dimensionless), e.g.
+            !   scale = R_pot / R_a for the single-particle potential, whose volume is 4/3 pi R_pot^3.
+            !---------------------------
+            ! 【目的】three_QS_calculation_mod の結果 (a_i, k_i, l_i, z_i) から 3QS 形状を作る.
+            ! 端点 z_min = l_1 - a_1/sqrt(k_1), z_max = l_2 + a_2/sqrt(k_2) もここで決める.
+            ! scale を与えると長さをすべて scale 倍する (体積は scale^3 倍).
+            implicit none
+            real(dp), intent(in) :: a(3), k(3), l(3), z12(2)
+            real(dp), intent(in), optional :: scale
+            type(three_QS_shape) :: shape
+            real(dp) :: sc
+
+            sc = 1.0_dp
+            if (present(scale)) sc = scale
+            if (k(1) <= 0.0_dp .or. k(2) <= 0.0_dp) error stop "three_QS_shape_from: k_1, k_2 must be positive"
+            if (z12(1) > z12(2)) error stop "three_QS_shape_from: z_1 > z_2"
+            shape%a = a * sc
+            shape%k = k
+            shape%l = l * sc
+            shape%z12 = z12 * sc
+            shape%z_min = shape%l(1) - shape%a(1) / sqrt(k(1))
+            shape%z_max = shape%l(2) + shape%a(2) / sqrt(k(2))
+        end function three_QS_shape_from
+
+        pure function three_QS_rho2(this, z) result(r2)
+            ! rho^2(z) = a_i^2 - k_i (z - l_i)^2 on the piece containing z (0 outside [z_min, z_max])
+            ! 【目的】z での半径の 2 乗. z が z_1 より左なら面 1, z_2 より右なら面 2, その間は面 3.
+            implicit none
+            class(three_QS_shape), intent(in) :: this
+            real(dp), intent(in) :: z
+            real(dp) :: r2
+            integer :: i
+
+            if (z < this%z_min .or. z > this%z_max) then
+                r2 = 0.0_dp
+                return
+            end if
+            if (z < this%z12(1)) then
+                i = 1
+            else if (z > this%z12(2)) then
+                i = 2
+            else
+                i = 3
+            end if
+            r2 = max(this%a(i)**2 - this%k(i) * (z - this%l(i))**2, 0.0_dp)
+        end function three_QS_rho2
+
+        pure function three_QS_drho2_dz(this, z) result(dr2)
+            ! d rho^2 / dz = -2 k_i (z - l_i)
+            implicit none
+            class(three_QS_shape), intent(in) :: this
+            real(dp), intent(in) :: z
+            real(dp) :: dr2
+            integer :: i
+
+            if (z < this%z12(1)) then
+                i = 1
+            else if (z > this%z12(2)) then
+                i = 2
+            else
+                i = 3
+            end if
+            dr2 = -2.0_dp * this%k(i) * (z - this%l(i))
+        end function three_QS_drho2_dz
+
+        pure subroutine three_QS_eval(this, u, v, r, N)
+            !---------------------------
+            ! u in [0, pi] -> z = z_c + h cos u  (u = 0: right tip z_max, u = pi: left tip z_min),
+            !   z_c = (z_max + z_min)/2, h = (z_max - z_min)/2;  v = azimuth.
+            ! r = (rho cos v, rho sin v, z),  rho = sqrt(rho^2(z))
+            ! N = dr/du x dr/dv = h sin u (rho cos v, rho sin v, -1/2 d rho^2/dz)   (outward)
+            ! Near the tips rho ~ sqrt(z_max - z) ~ u, so this mapping is smooth there
+            ! (as for the ellipsoid r = (a sin u cos v, a sin u sin v, c cos u)).
+            !---------------------------
+            ! 【目的】3QS 表面のパラメータ表示. u は z 方向の位置 (cos で写す), v は方位角.
+            ! 【式】dr/du = -h sin u (rho' cos v, rho' sin v, 1),  dr/dv = (-rho sin v, rho cos v, 0)
+            !   より N = h sin u (rho cos v, rho sin v, -rho rho'),  rho rho' = (d rho^2/dz)/2.
+            !   rho rho' は先端 (rho = 0) でも有限なので, 割り算なしで計算できる.
+            implicit none
+            class(three_QS_shape), intent(in) :: this
+            real(dp), intent(in) :: u, v
+            real(dp), intent(out) :: r(3), N(3)
+            real(dp) :: zc, h, z, rho, su, cv, sv
+
+            zc = 0.5_dp * (this%z_max + this%z_min)
+            h = 0.5_dp * (this%z_max - this%z_min)
+            su = sin(u)
+            cv = cos(v)
+            sv = sin(v)
+            z = zc + h * cos(u)
+            rho = sqrt(this%rho2(z))
+            r = [rho * cv, rho * sv, z]
+            N = h * su * [rho * cv, rho * sv, -0.5_dp * this%drho2_dz(z)]
+        end subroutine three_QS_eval
+
+        pure function three_QS_inside(this, x) result(yes)
+            ! x^2 + y^2 <= rho^2(z) and z_min <= z <= z_max
+            ! 【目的】点 x [fm] が 3QS 形状の内側かを判定する.
+            implicit none
+            class(three_QS_shape), intent(in) :: this
+            real(dp), intent(in) :: x(3)
+            logical :: yes
+
+            if (x(3) < this%z_min .or. x(3) > this%z_max) then
+                yes = .false.
+            else
+                yes = x(1)**2 + x(2)**2 <= this%rho2(x(3))
+            end if
+        end function three_QS_inside
+
+        function three_QS_u_breaks(this) result(ub)
+            ! u of the junctions z_2, z_1 (z = z_c + h cos u), where the surface curvature jumps.
+            ! Surface integrals split the u range there (u_quadrature).
+            ! 【目的】曲率が跳ぶ z_2, z_1 に対応する u を返す. 表面積分はここで区間を分ける.
+            implicit none
+            class(three_QS_shape), intent(in) :: this
+            real(dp), allocatable :: ub(:)
+            real(dp) :: zc, h
+
+            zc = 0.5_dp * (this%z_max + this%z_min)
+            h = 0.5_dp * (this%z_max - this%z_min)
+            ub = [acos(max(-1.0_dp, min(1.0_dp, (this%z12(2) - zc) / h))), &
+                  acos(max(-1.0_dp, min(1.0_dp, (this%z12(1) - zc) / h)))]
+        end function three_QS_u_breaks
+
+        !==========================================================================
         ! shape-independent quantities
         !==========================================================================
 
@@ -433,6 +596,78 @@ module shape_mod
             B_s = surface_integral(this, 2) / (4.0_dp * pi * (3.0_dp * vol / (4.0_dp * pi))**(2.0_dp / 3.0_dp))
         end function shape_relative_area
 
+        function shape_u_breaks(this) result(ub)
+            ! default: the surface is smooth in u, no break points
+            implicit none
+            class(surface_shape), intent(in) :: this
+            real(dp), allocatable :: ub(:)
+            allocate(ub(0))
+        end function shape_u_breaks
+
+        subroutine u_quadrature(shape, n, u, w)
+            ! n-point quadrature in u on [0, pi]: Gauss-Legendre on each piece between the break
+            ! points shape%u_breaks() (n split in proportion to the piece lengths, >= 2 per piece).
+            ! sum_i w(i) f(u(i)) ~ int_0^pi f(u) du.  Without break points this is the plain
+            ! n-point Gauss-Legendre rule u = pi/2 (t + 1), w = pi/2 w_GL.
+            ! 【目的】u 方向の n 点積分則. 曲率の跳ぶ点 (u_breaks) で区間を分け, 各区間で Gauss-Legendre.
+            implicit none
+            class(surface_shape), intent(in) :: shape
+            integer, intent(in) :: n
+            real(dp), intent(out) :: u(n), w(n)
+            real(dp), allocatable :: ub(:), edges(:), tq(:), wq(:)
+            integer, allocatable :: np(:)
+            integer, parameter :: n_units = 16
+            integer :: nseg, k, i, m
+            real(dp) :: lo, hi
+
+            ub = shape%u_breaks()
+            ub = pack(ub, ub > 1.0e-12_dp .and. ub < pi - 1.0e-12_dp)
+            nseg = size(ub) + 1
+            if (n < 2 * nseg) nseg = 1
+            if (nseg == 1) then
+                edges = [0.0_dp, pi]
+            else
+                edges = [0.0_dp, ub, pi]
+            end if
+            allocate(np(nseg))
+            if (mod(n, n_units) == 0 .and. nseg > 1) then
+                ! n_units blocks of n/n_units nodes, distributed in proportion to the piece lengths.
+                ! The split depends only on the shape, so rules with different n (e.g. n and 3n/2
+                ! for the Richardson extrapolation of B_1 in frldm_mod) are scaled copies of each other.
+                do k = 1, nseg
+                    np(k) = max(1, nint(n_units * (edges(k + 1) - edges(k)) / pi))
+                end do
+                k = maxloc(edges(2:nseg + 1) - edges(1:nseg), dim=1)
+                np(k) = np(k) + n_units - sum(np)
+                np = np * (n / n_units)
+            else
+                do k = 1, nseg
+                    np(k) = max(2, nint(n * (edges(k + 1) - edges(k)) / pi))
+                end do
+                ! adjust the largest piece so that the total is n
+                k = maxloc(edges(2:nseg + 1) - edges(1:nseg), dim=1)
+                np(k) = np(k) + n - sum(np)
+            end if
+            if (np(k) < 2) then      ! should not happen; fall back to one piece
+                nseg = 1
+                edges = [0.0_dp, pi]
+                np = [n]
+            end if
+            m = 0
+            do k = 1, nseg
+                lo = edges(k)
+                hi = edges(k + 1)
+                allocate(tq(np(k)), wq(np(k)))
+                call gauss_legendre(np(k), tq, wq)
+                do i = 1, np(k)
+                    m = m + 1
+                    u(m) = lo + 0.5_dp * (hi - lo) * (tq(i) + 1.0_dp)
+                    w(m) = 0.5_dp * (hi - lo) * wq(i)
+                end do
+                deallocate(tq, wq)
+            end do
+        end subroutine u_quadrature
+
         function surface_integral(this, what) result(s)
             ! what = 1: volume, 2: area.  Gauss-Legendre over the quarter x, y >= 0 times 4
             ! 【目的】what = 1 で体積 V = 1/3 oint r . N du dv,  what = 2 で表面積 S = oint |N| du dv.
@@ -443,24 +678,24 @@ module shape_mod
             integer, intent(in) :: what
             real(dp) :: s, r(3), N(3), u, v
             integer, parameter :: nq = 64
-            real(dp) :: tq(nq), wq(nq), tt(2 * nq), wt(2 * nq)
+            real(dp) :: tq(nq), wq(nq), uu(2 * nq), wu(2 * nq)
             integer :: i, j
             call gauss_legendre(nq, tq, wq)
-            call gauss_legendre(2 * nq, tt, wt)
+            call u_quadrature(this, 2 * nq, uu, wu)    ! Gauss-Legendre on [0, pi], split at u_breaks
             s = 0.0_dp
             do j = 1, nq
                 v = 0.25_dp * pi * (tq(j) + 1.0_dp)
                 do i = 1, 2 * nq
-                    u = 0.5_dp * pi * (tt(i) + 1.0_dp)
+                    u = uu(i)
                     call this%eval(u, v, r, N)
                     if (what == 1) then
-                        s = s + wt(i) * wq(j) * dot_product(r, N) / 3.0_dp
+                        s = s + wu(i) * wq(j) * dot_product(r, N) / 3.0_dp
                     else
-                        s = s + wt(i) * wq(j) * norm2(N)
+                        s = s + wu(i) * wq(j) * norm2(N)
                     end if
                 end do
             end do
-            s = 4.0_dp * s * (0.5_dp * pi) * (0.25_dp * pi)
+            s = 4.0_dp * s * (0.25_dp * pi)
         end function surface_integral
 
         subroutine gauss_legendre(n, x, w)

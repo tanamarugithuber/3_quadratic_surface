@@ -1,6 +1,12 @@
-&frldm_input
+&first_input
   Z = 110, N = 148,
   shape_type = '3QS'
   pairing = 'LN',
   n_gh = 44
+  ! 3QS grid ranges (Q2 in (Q2/b)^(1/2), d_neck in fm). Narrow them: the full grid has ~5 million shapes.
+  Q2_min = 5.0, Q2_max = 5.5,
+  eps_f1_min = 0.2, eps_f1_max = 0.2,
+  eps_f2_min = 0.2, eps_f2_max = 0.2,
+  alpha_g_min = 0.0, alpha_g_max = 0.0,
+  d_neck_min = 0.0, d_neck_max = 100.0
 /

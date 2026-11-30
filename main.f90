@@ -57,8 +57,8 @@ program main
     use constant_mod, only: pi
     use nucleus_mod, only: nucleus_property
     use grid_mod, only: grid_type
-    use three_QS_calculation_mod, only: three_QS_calculation
-    use shape_mod, only: epsilon_shape, epsilon_shape_from
+    use three_QS_calculation_mod, only: three_QS_calculation, three_QS_verbose
+    use shape_mod, only: epsilon_shape, epsilon_shape_from, three_QS_shape, three_QS_shape_from
     use frldm_mod, only: frldm_variables, M_H, M_n
     use micro_constant_mod, only: microscopic_variables
     use shell_bcs_mod, only: shell_bcs_result, shell_bcs_calculation, nucleon_correction
@@ -80,6 +80,15 @@ program main
     real(dp) :: alpha_g(35)
     real(dp) :: Q2(45)
     real(dp) :: d_neck(15)
+    ! 3QS grid ranges (namelist &first_input). Only grid points inside [min, max] are computed.
+    !   Q2_min, Q2_max         : in (Q2/b)^(1/2), the unit of the Q2 grid below (Q2 normalised to 240Pu)
+    !   d_neck_min, d_neck_max : neck diameter [fm]
+    !   alpha_g, eps_f1, eps_f2: dimensionless
+    real(dp) :: Q2_min = 0.0_dp, Q2_max = 100.0_dp
+    real(dp) :: d_neck_min = 0.0_dp, d_neck_max = 100.0_dp
+    real(dp) :: alpha_g_min = -1.0_dp, alpha_g_max = 1.0_dp
+    real(dp) :: eps_f1_min = -1.0_dp, eps_f1_max = 1.0_dp
+    real(dp) :: eps_f2_min = -1.0_dp, eps_f2_max = 1.0_dp
     integer :: i_num, error_code
 
 
@@ -113,7 +122,7 @@ program main
     real(dp) :: d_eps = 0.01_dp, d_eps_start = 0.04_dp
     namelist /first_input/ Z, N, shape_type, pairing, n_gh, use_grid, h, n_times, search, search_method, &
                             Q2_min, Q2_max, d_neck_min, d_neck_max, alpha_g_min, alpha_g_max, eps_f1_min, &
-                            eps_f1_max, eps_f2_min, eps_f2_max, E_bind, make_table
+                            eps_f1_max, eps_f2_min, eps_f2_max, make_table
 
     namelist /frldm_input/ Z, N, eps2, gamma_deg, eps3, eps4, eps6, pairing, n_gh, use_grid, h, n_times, &
                            search, search_method, eps2_min, eps2_max, d_eps2, eps4_min, eps4_max, d_eps4, &
@@ -162,11 +171,14 @@ program main
             alpha_g(i_num) = -0.02_dp + 0.02_dp * real(i_num - 1, dp)
         end do
 
+        ! Q2 grid in (Q2/b)^(1/2); converted to fm^2 (Q2 [fm^2] = 100 x^2) in run_3QS_grid
         do i_num = 1, 45
             Q2(i_num) = 0.0_dp + real(i_num - 1, dp) * 10.0_dp/45.0_dp
         end do
 
         d_neck(:) = 0.0_dp
+
+        call run_3QS_grid()
 
 
 
@@ -267,6 +279,97 @@ program main
     end if
 
 contains
+
+    subroutine run_3QS_grid()
+        ! 3QS grid: for every (Q2, eps_f1, eps_f2, alpha_g) inside the input ranges,
+        !   1. initialize_three_QS -> 15 d_neck values and starting (sigma1, sigma2)
+        !   2. calculate_three_QS_parameters for each d_neck -> a_i, k_i, l_i, z_i (error_code /= 0: skipped)
+        !   3. three_QS_shape_from -> shape (surface_shape) -> FRLDM macroscopic energy
+        ! Results are written to data/3QS_ZZZ_NNN.txt (one line per physical grid point).
+        ! Only E_mac is computed: shell_bcs_mod and grid_mod still build epsilon shapes from
+        ! nucleus%epsilon*, so the microscopic part and use_grid are not available for 3QS yet.
+        ! 【日本語】
+        ! 【目的】3QS の 5 次元格子のうち入力範囲内の点で, 形状を作って E_mac (FRLDM) を計算する.
+        ! 【手順】1. (Q2, eps_f1, eps_f2, alpha_g) ごとに initialize_three_QS で d_neck の 15 点を決める.
+        !         2. 各 d_neck で calculate_three_QS_parameters (初期値は initialize_three_QS の推定値).
+        !            error_code /= 0 の点 (非物理的な形) は飛ばす.
+        !         3. three_QS_shape_from で形状を作り, frldm_mod で E_mac を計算して書き出す.
+        ! 微視的補正 (shell_bcs_mod) は epsilon 形状専用なので, 3QS ではまだ計算しない.
+        type(nucleus_property) :: nucleus
+        type(three_QS_calculation) :: calc
+        type(three_QS_shape) :: shape
+        real(dp) :: d_grid(15), s1_start(15), s2_start(15), Q2_fm2
+        integer :: iq, i1, i2, ia, id, ierr, n_ok, n_skip, unit_out, ios_out
+        character(8) :: z_str, n_str
+        integer, parameter :: n_quad_3QS = 128
+
+        if (use_grid) print '(a)', " note: use_grid is ignored for 3QS (B_1, B_3 from surface integrals)"
+
+        nucleus%Z = Z
+        nucleus%N = N
+        nucleus%semi1 = nucleus%R0 * (Z + N)**(1.0_dp / 3.0_dp)
+        call nucleus%calculate_fundamental_properties()
+
+        write(z_str, '(I3.3)') Z
+        write(n_str, '(I3.3)') N
+        open(newunit=unit_out, file="data/3QS_"//trim(z_str)//"_"//trim(n_str)//".txt", status="replace", &
+            action="write", iostat=ios_out)
+        if (ios_out /= 0) then
+            write(*,*) "warning: cannot open data/3QS_"//trim(z_str)//"_"//trim(n_str)//".txt (no data directory?)"
+        else
+            write(unit_out, '(a)') "#  Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2     sigma1     sigma2" // &
+                "       B_s       B_1       B_3     E_mac[MeV]"
+        end if
+
+        three_QS_verbose = .false.
+        n_ok = 0
+        n_skip = 0
+        frldm%verbose = .false.
+        print '(a)', "    Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2      E_mac[MeV]"
+        do iq = 1, size(Q2)
+            if (Q2(iq) < Q2_min .or. Q2(iq) > Q2_max) cycle
+            Q2_fm2 = 100.0_dp * Q2(iq)**2
+            do i1 = 1, size(eps_f1)
+                if (eps_f1(i1) < eps_f1_min .or. eps_f1(i1) > eps_f1_max) cycle
+                do i2 = 1, size(eps_f2)
+                    if (eps_f2(i2) < eps_f2_min .or. eps_f2(i2) > eps_f2_max) cycle
+                    do ia = 1, size(alpha_g)
+                        if (alpha_g(ia) < alpha_g_min .or. alpha_g(ia) > alpha_g_max) cycle
+                        ierr = 0
+                        call calc%initialize_three_QS(Q2_fm2, alpha_g(ia), eps_f1(i1), eps_f2(i2), d_grid, &
+                            nucleus, ierr, s1_start, s2_start)
+                        if (ierr /= 0) then
+                            n_skip = n_skip + size(d_grid)
+                            cycle
+                        end if
+                        do id = 1, size(d_grid)
+                            if (d_grid(id) < d_neck_min .or. d_grid(id) > d_neck_max) cycle
+                            ierr = 0
+                            call calc%calculate_three_QS_parameters(Q2_fm2, d_grid(id), alpha_g(ia), eps_f1(i1), &
+                                eps_f2(i2), nucleus, ierr, s1_start(id), s2_start(id))
+                            if (ierr /= 0) then
+                                n_skip = n_skip + 1
+                                cycle
+                            end if
+                            shape = three_QS_shape_from(calc%a_i, calc%k_i, calc%l_i, calc%z_i)
+                            ! n_quad = 128: with the default 64 points the Richardson extrapolation of B_1
+                            ! leaves ~0.1 MeV of noise in E_mac along d for 3QS shapes (about 16x slower)
+                            call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm, n_quad=n_quad_3QS)
+                            n_ok = n_ok + 1
+                            print '(f9.3, f8.3, 3f8.3, f16.4)', Q2_fm2 / 100.0_dp, d_grid(id), alpha_g(ia), &
+                                eps_f1(i1), eps_f2(i2), frldm%E_frldm
+                            if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, f15.4)') &
+                                Q2_fm2 / 100.0_dp, d_grid(id), alpha_g(ia), eps_f1(i1), eps_f2(i2), &
+                                calc%sigma_i(1), calc%sigma_i(2), frldm%B_s, frldm%B_1, frldm%B_3, frldm%E_frldm
+                        end do
+                    end do
+                end do
+            end do
+        end do
+        three_QS_verbose = .true.
+        if (ios_out == 0) close(unit_out)
+        print '(a, i0, a, i0, a)', " 3QS grid: ", n_ok, " shapes computed, ", n_skip, " unphysical points skipped"
+    end subroutine run_3QS_grid
 
     subroutine grid_search()
         ! E_pot on the full (eps2, eps4) grid, eps3 and eps6 fixed at the input values

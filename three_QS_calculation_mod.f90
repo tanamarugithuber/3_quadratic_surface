@@ -9,6 +9,9 @@ module three_QS_calculation_mod
     implicit none
     private
 
+    ! .false. suppresses the warning/error messages (e.g. while scanning a deformation grid)
+    logical, public :: three_QS_verbose = .true.
+
     type, public :: three_QS_calculation
         !---------------------------
         ! Parameters for three quadratic surfaces
@@ -143,7 +146,7 @@ module three_QS_calculation_mod
             call this%calculate_easily_determine_parameters()
             call this%calculate_sigma1_sigma2(nucleus, error_code, sigma1_start, sigma2_start)
             if (error_code /= 0) then
-                print *, "Error occurred in calculate_sigma1_sigma2.", &
+                if (three_QS_verbose) print *, "Error occurred in calculate_sigma1_sigma2.", &
                     "It may indicate that the parametr set is not physically meaningful."
                 return
             end if
@@ -230,7 +233,7 @@ module three_QS_calculation_mod
                 ! invert the Jacobian matrix
                 delta = J_error(1,1)*J_error(2,2) - J_error(1,2)*J_error(2,1)
                 if (abs(delta) < epsilon) then
-                    print *, "Jacobian matrix is singular. Stopping iteration.", &
+                    if (three_QS_verbose) print *, "Jacobian matrix is singular. Stopping iteration.", &
                         "It may indicate that the parametr set is not physically meaningful."
                     error_code = error_code + 1
                     return
@@ -245,18 +248,18 @@ module three_QS_calculation_mod
                 this%sigma_i(2) = this%sigma_i(2) - (J_inv(2,1) * Q2_cal_err(1) + J_inv(2,2) * d_neck_cal_err(1))
 
                 if (iter == max_iter) then
-                    print *, "Warning: Maximum iterations reached in calculate_sigma1_sigma2."
+                    if (three_QS_verbose) print *, "Warning: Maximum iterations reached in calculate_sigma1_sigma2."
                     error_code = error_code + 1
                     return
                 end if
                 if (abs(this%sigma_i(2)- this%k_i(1)) < epsilon .or. abs(this%sigma_i(2)- this%k_i(2)) < epsilon) then
-                    print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration.", &
+                    if (three_QS_verbose) print *, "Warning: sigma1 and sigma2 are too close. Stopping iteration.", &
                         "It may indicate that the parametr set is not physically meaningful."
                     error_code = error_code + 1
                     return
                 end if
                 if (error_code /= 0) then
-                    print *, "Error occurred in calculate_Q2_d_neck. Stopping iteration.", &
+                    if (three_QS_verbose) print *, "Error occurred in calculate_Q2_d_neck. Stopping iteration.", &
                         "It may indicate that the parametr set is not physically meaningful."
                     return
                 end if
@@ -316,21 +319,23 @@ module three_QS_calculation_mod
             else if (l_i(1) < solution2 .and. solution2 < l_i(2)) then
                 l_i(3) = solution2
             else
-                print *, "Error: No valid solution for l_i(3). This parametr set may not be physically meaningful."
+                if (three_QS_verbose) print *, "Error: No valid solution for l_i(3).", &
+                    "This parametr set may not be physically meaningful."
                 error_code = error_code + 1
                 return
             end if
 
             ! update a_i(3), z_i(1), z_i(2)
             if (a_i(1)**2 + p * (l_i(1) - l_i(3))**2 < 0.0_dp .or. a_i(2)**2 + q * (l_i(2) - l_i(3))**2 < 0.0_dp) then
-                print *, "Error: Negative value under square root for a_i(3). This parametr set may not be physically meaningful."
+                if (three_QS_verbose) print *, "Error: Negative value under square root for a_i(3).", &
+                    "This parametr set may not be physically meaningful."
                 error_code = error_code + 1
                 return
             end if
             a_i(3) = sqrt(a_i(1)**2 + p * (l_i(1) - l_i(3))**2)
             a3_check = sqrt(a_i(2)**2 + q * (l_i(2) - l_i(3))**2)
             if (abs(a_i(3) - a3_check) > epsilon) then
-                print *, "Warning: a_i(3) and a3_check do not match within tolerance."
+                if (three_QS_verbose) print *, "Warning: a_i(3) and a3_check do not match within tolerance."
                 error_code = error_code + 1
                 return
             end if
@@ -338,12 +343,12 @@ module three_QS_calculation_mod
             z_i(2) = (l_i(2)*k_i(2) - l_i(3)*k_i(3)) / (k_i(2) - k_i(3))
 
             if (z_i(1) < l_i(1) - sqrt(c_i_2(1)) .or. z_i(1) > l_i(1) + sqrt(c_i_2(1))) then
-                print *, "Warning: z_i(1) is out of bounds for the first quadratic surface."
+                if (three_QS_verbose) print *, "Warning: z_i(1) is out of bounds for the first quadratic surface."
                 error_code = error_code + 1
                 return
             end if
             if (z_i(2) < l_i(2) - sqrt(c_i_2(2)) .or. z_i(2) > l_i(2) + sqrt(c_i_2(2))) then
-                print *, "Warning: z_i(2) is out of bounds for the second quadratic surface."
+                if (three_QS_verbose) print *, "Warning: z_i(2) is out of bounds for the second quadratic surface."
                 error_code = error_code + 1
                 return
             end if
@@ -359,7 +364,8 @@ module three_QS_calculation_mod
             ! Recalculate the volume after scaling
             volume = integrate_3QS(a_i, k_i, l_i, z_i, c_i_2, F_V)*pi
             if (abs(volume - nucleus%volume) / nucleus%volume > epsilon) then
-                print *, "Warning: Volume mismatch after scaling. This may indicate an issue with the parameter calculation."
+                if (three_QS_verbose) print *, "Warning: Volume mismatch after scaling.", &
+                    "This may indicate an issue with the parameter calculation."
                 error_code = error_code + 1
                 return
             end if
@@ -405,7 +411,7 @@ module three_QS_calculation_mod
 
             if ( a == 0.0_dp ) then
                 if ( b == 0.0_dp ) then
-                    print *, "Error: Both a and b are zero. No solution."
+                    if (three_QS_verbose) print *, "Error: Both a and b are zero. No solution."
                     error_code = error_code + 1
                     return
                 else
@@ -417,7 +423,7 @@ module three_QS_calculation_mod
 
             discriminant = b**2 - 4.0_dp*a*c
             if (discriminant < 0.0_dp) then
-                print *, "Error: Discriminant is negative. No real roots."
+                if (three_QS_verbose) print *, "Error: Discriminant is negative. No real roots."
                 error_code = error_code + 1
                 return
             end if
@@ -499,7 +505,7 @@ module three_QS_calculation_mod
 
             n_valid = count(valid)
             if (n_valid == 0) then
-                print *, "initialize_three_QS: no valid shape for this (Q2, alpha_g, eps_f1, eps_f2)."
+                if (three_QS_verbose) print *, "initialize_three_QS: no valid shape for this (Q2, alpha_g, eps_f1, eps_f2)."
                 error_code = 1
                 return
             end if
@@ -553,7 +559,7 @@ module three_QS_calculation_mod
             d_max = tab_d(1)
             d_min = tab_d(k)
             if (d_max < d_min) then
-                print *, "initialize_three_QS: d is not decreasing with sigma2. Check the shape."
+                if (three_QS_verbose) print *, "initialize_three_QS: d is not decreasing with sigma2. Check the shape."
                 error_code = 1
                 return
             end if
