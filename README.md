@@ -2,7 +2,7 @@
 
 ## 概要
 
-このプロジェクトは、原子核物理学におけるFRLDM+Shell+BCSを解くためのプログラム群です．
+このプロジェクトは、原子核物理学におけるFRLDM+Shell+BCSを解くためのプログラム群です．FRDM の ε パラメータで表した形の質量（基底状態の探索を含む）と，3 二次曲面 (3QS) で表した形の 5 次元ポテンシャルエネルギー面（核分裂障壁）を計算できます．
 
 ## オブジェクト指向プログラミングに慣れていない人向け
 
@@ -14,25 +14,63 @@
 
 ## 使い方 (main.f90)
 
-main は 1 つの原子核について，FRLDM の巨視的エネルギーと，Strutinsky 法のシェル補正 + Lipkin–Nogami（または BCS）の対補正を計算し，質量超過と結合エネルギーを出力します．
+main は 1 つの原子核について，次の 2 通りの計算ができます．どちらを使うかは入力の `shape_type` で選びます（既定は `'3QS'`）．
+
+| `shape_type` | 形のパラメータ | 計算するもの | 出力 |
+|---|---|---|---|
+| `'epsilon'` | FRDM の ε パラメータ (ε2, γ, ε3, ε4, ε6) | 1 つの形の質量超過 M_th と結合エネルギー（基底状態の探索もできる） | data/resultsZZZ_NNN.txt |
+| `'3QS'` | 3 二次曲面 (3QS) の (Q2, d, α_g, ε_f1, ε_f2) | 5 次元格子上のポテンシャルエネルギーと障壁の高さ | data/3QS_ZZZ_NNN.txt |
+
+どちらも E_pot = E_mac + E_shell + E_pair です．E_mac は FRLDM の巨視的エネルギー，E_shell は Strutinsky 法のシェル補正，E_pair は Lipkin–Nogami（または BCS）の対補正です．
+
+### コンパイル
+
+```bash
+bash build.sh                     # main.exe を作る（FFTW3 と LAPACK が必要）
+```
+
+- コンパイラは `gfortran -O2 -fopenmp` です．FFTW3 の include 先が標準以外なら `FFTW_INC=<fftw3.f03 のあるディレクトリ> FFTW_LIB=<ライブラリのディレクトリ> bash build.sh` とします．
+- 足りないパッケージは build.sh のエラーメッセージに出ます（Ubuntu/Debian なら `sudo apt install gfortran libfftw3-dev liblapack-dev`）．
+- build.sh は前回の `*.mod`，`*.o`，`*.exe` を消してから，依存の順（constant_mod → nucleus_mod → shape_mod → grid_mod → calculate_potential_hockney → frldm_mod → micro_constant_mod → ho_basis_mod → potential_gh_mod → shell_bcs_mod → zero_point_mod → three_QS_calculation_mod → main）にコンパイルします．
+- 実行時のスレッド数は `OMP_NUM_THREADS` で決まります．build.sh の中の `export OMP_NUM_THREADS=4` はビルド中だけ有効なので，実行するときに `OMP_NUM_THREADS=4 ./main.exe` のように指定してください．
+- 結果は実行したディレクトリの `data/` に書きます．`data/` がないと警告を出して書きません（計算はします）．
+
+### 入力ファイル
+
+```bash
+./main.exe                  # input_first.nml（&first_input）を読む．ε のときはさらに input.nml（&frldm_input）を読む
+./main.exe my_input.nml     # 引数のファイルから &first_input を読む．ε のときは同じファイルから &frldm_input も読む
+```
+
+1. まず namelist `&first_input` を読みます（引数がなければ input_first.nml）．ここで `shape_type` と，3QS の計算に使う値をすべて指定します．ファイルがなければ既定値（²⁰⁸Pb，3QS）で計算します．
+2. `shape_type = 'epsilon'` のときは，続けて namelist `&frldm_input` を読みます（引数がなければ input.nml，引数があれば同じファイル）．`&frldm_input` の値が `&first_input` の同じ名前の値を上書きします．
+3. 引数でファイルを渡すときは，そのファイルに `&first_input` が必ず必要です．ないと `main: error reading namelist &first_input` で止まります．ε だけを計算するなら，次のように 2 つのグループを 1 つのファイルに書きます（順番はどちらでもかまいません）．
+
+```
+&first_input
+  shape_type = 'epsilon'
+/
+&frldm_input
+  Z = 94, N = 146,
+  eps2 = 0.22, gamma_deg = 0.0, eps3 = 0.0, eps4 = -0.05, eps6 = 0.04,
+/
+```
+
+### ε パラメータの計算 (`shape_type = 'epsilon'`)
+
+1 つの原子核の 1 つの形について，質量超過と結合エネルギーを出力します．
 
 - M_th = E_mac + E_shell + E_pair + E_zp（質量超過，MeV）
 - B = Z M_H + N M_n − M_th（結合エネルギー）
-- 形は FRDM の ε パラメータ (ε2, γ, ε3, ε4, ε6) です．ε1 は重心が原点に来るように ε3 から自動で決まります．
-- `search = .true.` にすると E_mac + E_s+p が最小になる形を探し，その形で結果を出します．
-  - `search_method = 'pattern'`（既定）：(ε2, ε3, ε4, ε6) の刻み `d_eps`（既定 0.01）の格子上で，複数の初期点からパターン探索をします（FRDM2012 3 章の手順 3 と同じ離散最小化）．今の点から各軸 ±s の 8 近傍を計算して一番低い近傍へ移り，下がらなくなったら s を `d_eps_start`（既定 0.04）→ 0.02 → 0.01 と半分にします．計算した点は覚えておき，計算し直しません．初期点は入力の形，(ε2, ε4) = (±0.25, ±0.04) と球形で，それぞれ ε3 = 0 と 0.10 です（ε6 = 0）．E(−ε3) = E(ε3) なので ε3 は 0 以上だけ調べます．γ は `gamma_deg` に固定です．
-  - 探索範囲は `eps2_min, eps2_max, eps3_max, eps4_min, eps4_max, eps6_min, eps6_max` です．min = max にするとその変数は固定になります（例：`eps3_max = 0` で ε3 = 0 のまま）．
-  - `search_method = 'grid'`：これまでどおり (ε2, ε4) の格子（刻み `d_eps2, d_eps4`）を全部計算します．ε3, ε6 は入力の値に固定です．
-  - `n_gh_search` を正にすると，探索中だけ Gauss–Hermite 点数をその値にします（最後の形は `n_gh` で計算し直します）．
-- `zpe = .true.`（既定）なら，最後の形で零点エネルギー E_zp（FRDM2012 Sec. 2.11，zero_point_mod）を足します．ε2 を ±0.05, ±0.10, ±0.15 ずらした 6 点（ε2 ≥ 0.17 なら γ を ±5°, ±10°, ±15° ずらした 6 点も）で E_pot を計算し，7 点の最小二乗放物線からかたさ C を求めます．ε2 < 0.17 では E_0,γ = E_0,ε2 です．形を 6〜12 点余分に計算するので，時間は 7〜13 倍かかります．`zpe = .false.` で零点エネルギーなしになります．
 
-```bash
-bash build.sh        # FFTW3 と LAPACK が必要
-./main.exe input.nml # input.nml がなければ 208Pb（球形）で計算します
-./main.exe input_240Pu.nml
-```
+**計算の流れ**
 
-入力は namelist `&frldm_input` です（例：²⁴⁰Pu を FRDM2012 の基底状態の形で計算）．
+1. `search = .true.` なら，E_pot が最小になる形（基底状態）を探します（下の「基底状態の探索」）．
+2. その形で `calculate` を呼びます．`epsilon_shape_from` で形を作り，`frldm%calculate_frldm_energy` で E_mac，`shell_bcs_calculation` で E_shell + E_pair を求めます．
+3. `zpe = .true.`（既定）なら，`add_zero_point` で零点エネルギー E_zp を足します（下の「零点エネルギー」の節）．
+4. 結果を画面と data/resultsZZZ_NNN.txt に書きます．`make_table = .true.` なら data/data_table.txt にも 1 行追記します．
+
+**入力**（namelist `&frldm_input`，例：²⁴⁰Pu を FRDM2012 の基底状態の形で計算）
 
 ```
 &frldm_input
@@ -48,11 +86,84 @@ bash build.sh        # FFTW3 と LAPACK が必要
   eps4_min = -0.12, eps4_max = 0.12, eps6_min = -0.08, eps6_max = 0.08,
   d_eps = 0.01, d_eps_start = 0.04,   ! パターン探索の最後と最初の刻み
   d_eps2 = 0.05, d_eps4 = 0.04,       ! 'grid' の刻み
-  zpe = .true.             ! 零点エネルギーを足す
+  n_gh_search = 0,         ! 正なら探索中だけこの Gauss-Hermite 点数を使う
+  zpe = .true.,            ! 零点エネルギーを足す
+  make_table = .false.     ! data/data_table.txt に追記する
 /
 ```
 
-計算時間は 1 つの形あたり約 4.5 秒です（4 スレッド，ε3 = 0 のとき）．一粒子問題は固有値だけを求めます（固有ベクトルは使わないので計算しません．以前は固有ベクトルも求めていて約 11 秒でした）．
+- 形は FRDM の ε パラメータ (ε2, γ, ε3, ε4, ε6) です（γ は度）．ε1 は重心が原点に来るように ε3 から自動で決まります．
+
+**基底状態の探索**（`search = .true.`）
+
+- `search_method = 'pattern'`（既定）：(ε2, ε3, ε4, ε6) の刻み `d_eps`（既定 0.01）の格子上で，複数の初期点からパターン探索をします（FRDM2012 3 章の手順 3 と同じ離散最小化）．今の点から各軸 ±s の 8 近傍を計算して一番低い近傍へ移り，下がらなくなったら s を `d_eps_start`（既定 0.04）→ 0.02 → 0.01 と半分にします．計算した点は覚えておき，計算し直しません．初期点は入力の形，(ε2, ε4) = (±0.25, ±0.04) と球形で，それぞれ ε3 = 0 と 0.10 です（ε6 = 0）．E(−ε3) = E(ε3) なので ε3 は 0 以上だけ調べます．γ は `gamma_deg` に固定です．
+- 探索範囲は `eps2_min, eps2_max, eps3_max, eps4_min, eps4_max, eps6_min, eps6_max` です．min = max にするとその変数は固定になります（例：`eps3_max = 0` で ε3 = 0 のまま）．
+- `search_method = 'grid'`：(ε2, ε4) の格子（刻み `d_eps2, d_eps4`）を全部計算します．ε3, ε6 は入力の値に固定です．
+- `n_gh_search` を正にすると，探索中だけ Gauss–Hermite 点数をその値にします（最後の形は `n_gh` で計算し直します）．
+
+**零点エネルギー**（`zpe = .true.`）：最後の形で零点エネルギー E_zp（FRDM2012 Sec. 2.11，zero_point_mod）を足します．ε2 を ±0.05, ±0.10, ±0.15 ずらした 6 点（ε2 ≥ 0.17 なら γ を ±5°, ±10°, ±15° ずらした 6 点も）で E_pot を計算し，7 点の最小二乗放物線からかたさ C を求めます．ε2 < 0.17 では E_0,γ = E_0,ε2 です．形を 6〜12 点余分に計算するので，時間は 7〜13 倍かかります．`zpe = .false.` で零点エネルギーなしになります．
+
+計算時間は 1 つの形あたり約 4.5 秒です（4 スレッド，ε3 = 0 のとき）．一粒子問題は固有値だけを求めます（固有ベクトルは使わないので計算しません）．
+
+### 3QS の計算 (`shape_type = '3QS'`)
+
+3 二次曲面 (three quadratic surfaces, 3QS) で表した形の 5 次元格子の上で，ポテンシャルエネルギー E_pot と障壁の高さ E_pot − (E_gs + E_zp) を計算します（Möller et al., PRC 79, 064304 (2009)）．
+
+**形のパラメータ**
+
+形は 3 つの二次曲面 ρ² = a_i² − k_i (z − l_i)²（k_i = a_i²/c_i²）をつないだ回転体です．面 1 が左端，面 2 が右端，面 3 が首（ネック）で，z_1, z_2 がつなぎ目です．格子の 5 つの座標は次のとおりです．
+
+| 座標 | 意味 | 格子 |
+|---|---|---|
+| Q2 | 四重極モーメント．同じ形の ²⁴⁰Pu で規格化した値 | (Q2/b)^{1/2} = 0, 10/45, 20/45, …（45 点）．入力 `Q2_min, Q2_max` も (Q2/b)^{1/2} の単位 |
+| d | 首の直径 d = 2a_3 [fm] | (Q2, α_g, ε_f1, ε_f2) ごとに 15 点（下の手順 1） |
+| α_g | 質量非対称度（両端の回転楕円体を完成させた体積から計算，PRC 79 Eq. (9)） | −0.02 から 0.02 刻みで 35 点 |
+| ε_f1, ε_f2 | 左端と右端の変形（a_i/c_i = (3 − 2ε)/(3 + ε)，PRC 79 Eqs. (6), (7)） | 論文の Eq. (8) の 15 点 |
+
+格子全体は 45 × 15 × 35 × 15 × 15 ≈ 530 万点です．入力の `*_min, *_max` に入る点だけを計算します．
+
+**計算の流れ**
+
+1. **基準のエネルギー**（`ground_state_reference_3QS`）：ε パラメータで基底状態のエネルギー E_gs を計算し，`zpe = .true.` なら零点エネルギー E_zp を足して E_ref = E_gs + E_zp とします．基底状態の形は `&first_input` の `eps2, gamma_deg, eps3, eps4, eps6` で与えるか，`search = .true.` で探します（探索の入力は ε と同じ）．零点エネルギーは基底状態にだけ足し，3QS の各点には足しません（PRC 79 と同じ）．
+2. **格子の計算**（`run_3QS_grid`）：入力範囲内の (Q2, ε_f1, ε_f2, α_g) の点ごとに次を行います．
+   1. `initialize_three_QS`：σ2 を −10⁻³ から −100 まで対数的に 30 点とり，それぞれ Q2 を満たす σ1 を 1 次元のニュートン法で解いて d を求めます．得られた d の最大値と最小値の間を等間隔に 15 点とり，d の格子にします．各 d について (σ1, σ2) の初期値も補間で求めます．σ2 > 0 は首のない形なので使いません．
+   2. `calculate_three_QS_parameters`：各 d について，Q2 と d を満たす (σ1, σ2) を 2 次元のニュートン法で解き，a_i, k_i, l_i, z_i を求めます．形が非物理的なとき（ρ² < 0，つなぎ目が端からはみ出すなど）は error_code ≠ 0 になり，その点は飛ばします．
+   3. `three_QS_shape_from`：a_i, k_i, l_i, z_i から形（shape_mod の `three_QS_shape`）を作ります．大きさは体積 4πR_a³/3 です．
+   4. `frldm%calculate_frldm_energy(..., n_quad = 128)`：E_mac を計算します．B_1, B_3 の二重表面積分は，曲率が跳ぶ z_1, z_2 で u 方向の積分区間を分け（`u_breaks`），軸対称性を使って外側の点を 1 列にしています．n_quad = 128 にしているのは，64 では E_mac に d 方向の約 0.1〜0.2 MeV のギザギザが残るためです．
+   5. `shell_bcs_calculation_3QS`：同じ形を R_pot/R_a 倍してポテンシャルの形にし，E_shell + E_pair を計算します．振動子基底は軸対称で，ω⊥/ωz = (L_z/2)/R⊥,max，ω⊥²ωz = ω0³ です．形が左右対称なときだけ z の鏡映対称性（1/8 領域）を使います．
+3. **出力**：data/3QS_ZZZ_NNN.txt に 1 形状 1 行で書きます．列は Q2[b], d[fm], α_g, ε_f1, ε_f2, σ1, σ2, B_s, B_1, B_3, E_mac, E_shell, E_pair, E_pot, E_pot − E_gs − E_zp（エネルギーは MeV）です．画面にも同じ点の E_mac, E_s+p, E_pot, 障壁の高さを出します．
+
+**入力**（namelist `&first_input`，input_first.nml の例）
+
+```
+&first_input
+  Z = 110, N = 148,
+  shape_type = '3QS'       ! '3QS'（既定）または 'epsilon'
+  pairing = 'LN',
+  n_gh = 44
+  ! 3QS の格子の範囲（Q2 は (Q2/b)^(1/2)，d_neck は fm）．格子全体は約 530 万点なので狭くして使う
+  Q2_min = 5.0, Q2_max = 5.5,
+  eps_f1_min = 0.2, eps_f1_max = 0.2,
+  eps_f2_min = 0.2, eps_f2_max = 0.2,
+  alpha_g_min = 0.0, alpha_g_max = 0.0,
+  d_neck_min = 0.0, d_neck_max = 100.0
+  ! 障壁の高さの基準 E_gs + E_zp を計算する基底状態の形（ε パラメータ）．search = .true. なら探索する
+  eps2 = 0.20, gamma_deg = 0.0, eps3 = 0.0, eps4 = -0.04, eps6 = 0.0,
+  search = .false., zpe = .true.
+/
+```
+
+- 既定の範囲（`Q2_min = 0, Q2_max = 100`，`d_neck_min = 0, d_neck_max = 100`，α_g, ε_f1, ε_f2 は −1〜1）は格子全体です．
+- `use_grid` は 3QS では使えません（無視されます）．
+- 基底状態の形（`eps2` など）は核ごとの値を入れてください．例の値は仮の値です．
+
+**並列化と計算時間**
+
+- 格子点どうしは独立なので，`run_3QS_grid` は格子点について OpenMP で並列に計算します．(Q2, ε_f1, ε_f2, α_g) の点を 2048 点ずつのブロックにまとめ，ブロック内の (点, d) の組を各スレッドが 1 つずつ計算します．結果はブロックごとに逐次と同じ順番で書くので，出力はスレッド数によりません．1 形状終わるごとに進捗（`progress: ...`）を出します．
+- frldm_mod と ho_basis_mod の中の OpenMP のループは，ここでは 1 スレッドで動きます（入れ子の並列は既定で無効）．
+- 1 形状は 1 スレッドで約 3.8 秒です（Z = 110, N = 148，n_gh = 32）．そのうち B_1, B_3 は約 1 割で，残りはシェル補正（ポテンシャルの行列要素と対角化）です．
+- 90 形状のテスト（4 コア）は全体で約 230 秒（格子 186 秒 + 基底状態と零点エネルギー約 45 秒）でした．格子全体（約 530 万点）は 4 コアで数か月かかるので，スパコンなどで範囲を分けて計算してください．
+- OpenMP は 1 ノードの中だけで効きます．複数ノードを使うときは，`Q2_min, Q2_max` などで範囲を分けた入力を別々のジョブにします．出力ファイル名は核ごとに固定（data/3QS_ZZZ_NNN.txt）なので，ジョブごとに別のディレクトリで実行してください．
 
 ### FRDM2012 の表の形でまとめて計算する
 
@@ -91,7 +202,8 @@ FRDM2012 の表の値と比べました（E_mac の表の値は M_th^FL − E_mi
 [Pairing](https://www.sciencedirect.com/science/article/pii/037594749290244E)  
 [Shell1](https://www.sciencedirect.com/science/article/pii/0375947468906994)  
 [Shell2](https://www.sciencedirect.com/science/article/pii/0375947467905106)  
-[Nilsson Oscillator](https://www.sciencedirect.com/science/article/pii/0375947469908094)
+[Nilsson Oscillator](https://www.sciencedirect.com/science/article/pii/0375947469908094)  
+[Heavy-element fission barriers (3QS, PRC 79, 064304)](https://journals.aps.org/prc/abstract/10.1103/PhysRevC.79.064304)
 
 
 
@@ -119,12 +231,16 @@ graph TD;
     potential_gh_mod.f90-->shell_bcs_mod.f90;
     nucleus_mod.f90-->zero_point_mod.f90;
     micro_constant_mod.f90-->zero_point_mod.f90;
+    shape_mod.f90-->shell_bcs_mod.f90;
+    nucleus_mod.f90-->three_QS_calculation_mod.f90;
+    three_QS_calculation_mod.f90-->main.f90;
+    shape_mod.f90-->main.f90;
     frldm_mod.f90-->main.f90;
     shell_bcs_mod.f90-->main.f90;
     zero_point_mod.f90-->main.f90;
 ```
 
-- 形状：shape_mod（FRDM の ε パラメータの形）を FRLDM と一粒子ポテンシャルの両方で使います．
+- 形状：shape_mod（FRDM の ε パラメータの形と 3QS の形）を FRLDM と一粒子ポテンシャルの両方で使います．3QS のパラメータ (Q2, d, α_g, ε_f1, ε_f2) から a_i, k_i, l_i, z_i を求めるのは three_QS_calculation_mod です．
 - FRLDM：frldm_mod が B_1, B_3 を形の表面積分で計算します（`use_grid` のときは grid_mod + calculate_potential_hockney）．
 - Shell+pairing：ho_basis_mod（三軸変形 HO 基底）と potential_gh_mod（求積点上の V1, VC）で一粒子準位を求め，shell_bcs_mod でシェル補正と対補正を計算します．
 - 零点エネルギー：zero_point_mod が慣性とかたさから E_zp を計算します．形をずらした E_pot は main の `add_zero_point` が集めます．
@@ -143,7 +259,10 @@ graph TD;
     calculate_potential_hockney.f90-->test_hockney.f90;
     shell_bcs_mod.f90-->test_shell_bcs.f90;
     zero_point_mod.f90-->test_zero_point.f90;
+    three_QS_calculation_mod.f90-->test_3QS_bruteforce.f90;
 ```
+
+test_3QS_bruteforce.f90 は，three_QS_calculation_mod の体積，重心，Q2 と形のつながりを，格子上の直接の数値積分と比べるテストです（ρ² < 0 になる非物理的な形も検出します）．
 
 ### 使わないファイル (not_use/)
 
@@ -161,6 +280,7 @@ FRDM2012 の ε パラメータ (ε2, γ, ε3, ε4, ε6)（Eqs. (17)–(25)）�
 - ε3 ≠ 0 のときは，重心の条件 ∫cosθ_t F⁻² dΩ = 0 を二分法で解いて ε1 を決めます（FRDM2012 p. 35 の Notes added in proof）．結果は `shape%eps1` に入ります．詳しくは「[八重極変形 ε3 と重心の ε1](#八重極変形-ε3-と重心の-ε1)」を見てください．
 - どの形も x, y の鏡映について対称です．ε3 は z の鏡映対称性を破るので，体積・表面積分は 1/4 領域（x, y ≥ 0）で行います．
 - `eval(u, v, r, N)` で表面の点と法線 N = ∂r/∂u × ∂r/∂v，`inside(x)` で内外判定，`relative_area()` で B_s（Eq. 70），`volume()` で体積を返します．
+- 3QS の形は `three_QS_shape_from(a, k, l, z12)` で作ります（`three_QS_shape`）．z = z_c + h cos u で z を表し，曲率が跳ぶ z_1, z_2 を `u_breaks()` で返します．表面積分（`u_quadrature`）はそこで区間を分けます．`axially_symmetric()` が `.true.` なので，B_1, B_3 の二重表面積分では外側の点を 1 列だけにします．
 - ε4 = ε6 = 0 では `ellipsoid_from_eps_gamma` の楕円体と一致します．²⁴⁰Pu（ε2 = 0.22, ε4 = −0.05, ε6 = 0.04）の β2, β4, β6 = 0.237, 0.086, −0.024 は FRDM2012 の表と一致します．
 
 ```bash
@@ -401,7 +521,9 @@ gfortran -O2 constant_mod.f90 nucleus_mod.f90 micro_constant_mod.f90 zero_point_
 - 零点エネルギー：基底状態が三軸非対称な核で慣性を補間する処理（FRDM2012 Sec. 2.11）は入れていません．
 - 零点エネルギー：²⁴⁰Pu で表より 0.2 MeV 高い原因は分かっていません．
 - 基底状態の探索は軸対称 (ε2, ε3, ε4, ε6) だけです．γ を含む探索，最小値の補間，重い核で分裂アイソマーの極小を基底状態としない規則（FRDM2012 3 章の手順 5）は入れていません．
-- D2h 対称性によるハミルトニアンのブロック対角化（ho_basis_mod の TODO）．速くなりますが結果は変わりません．
+- D2h 対称性によるハミルトニアンのブロック対角化（ho_basis_mod の TODO）．速くなりますが結果は変わりません．3QS では x, y の鏡映対称性は常に，z のパリティは左右対称な形だけで使えます．
+- 3QS：grid_mod（`use_grid`）は ε の形だけです．一粒子ポテンシャルの表面積分のパネルは z_1, z_2 で分けていません．
+- 3QS：(ε_f1, ε_f2, α_g) ↔ (ε_f2, ε_f1, −α_g) の鏡映対称性で計算点を半分にすること，途中からの再開，浸水法による鞍点の探索は入れていません．
 
 ## 運用
 
@@ -419,3 +541,4 @@ gfortran -O2 constant_mod.f90 nucleus_mod.f90 micro_constant_mod.f90 zero_point_
 * 2026/10/15: [Fortran のオブジェクト指向プログラミングの解説書 (docs/fortran_oop_guide.pdf) を追加]
 * 2026/10/18: [八重極変形 ε3 と重心の ε1，振動子基底の打ち切りの修正，零点エネルギー (zero_point_mod)]
 * 2026/10/24: [README に ε3 と零点エネルギーの説明を追加]
+* 2026/12/01: [3QS の計算（形，FRLDM，シェル補正，障壁の基準，OpenMP 並列化）と ε の計算の流れ・入力・コンパイルの説明を追加]
