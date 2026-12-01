@@ -81,7 +81,7 @@ program main
     real(dp) :: Q2(45)
     real(dp) :: d_neck(15)
     ! 3QS grid ranges (namelist &first_input). Only grid points inside [min, max] are computed.
-    !   Q2_min, Q2_max         : in (Q2/b)^(1/2), the unit of the Q2 grid below (Q2 normalised to 240Pu)
+    !   Q2_min, Q2_max         : in b, the unit of the Q2 grid below and of the output (Q2 normalised to 240Pu)
     !   d_neck_min, d_neck_max : neck diameter [fm]
     !   alpha_g, eps_f1, eps_f2: dimensionless
     real(dp) :: Q2_min = 0.0_dp, Q2_max = 100.0_dp
@@ -175,9 +175,9 @@ program main
             alpha_g(i_num) = -0.02_dp + 0.02_dp * real(i_num - 1, dp)
         end do
 
-        ! Q2 grid in (Q2/b)^(1/2); converted to fm^2 (Q2 [fm^2] = 100 x^2) in run_3QS_grid
+        ! Q2 grid in b: uniform in (Q2/b)^(1/2) = 0, 10/45, 20/45, ...; Q2 [fm^2] = 100 Q2 [b] in run_3QS_grid
         do i_num = 1, 45
-            Q2(i_num) = 0.0_dp + real(i_num - 1, dp) * 10.0_dp/45.0_dp
+            Q2(i_num) = (real(i_num - 1, dp) * 10.0_dp / 45.0_dp)**2
         end do
 
         d_neck(:) = 0.0_dp
@@ -455,7 +455,7 @@ contains
             do jb = 1, nb
                 j = b0 + jb - 1
                 ierr = 0
-                call calc%initialize_three_QS(100.0_dp * Q2(pts(1, j))**2, alpha_g(pts(4, j)), &
+                call calc%initialize_three_QS(100.0_dp * Q2(pts(1, j)), alpha_g(pts(4, j)), &
                     eps_f1(pts(2, j)), eps_f2(pts(3, j)), d_blk(:, jb), nucleus, ierr, s1_blk(:, jb), s2_blk(:, jb))
                 ok_init(jb) = (ierr == 0)
             end do
@@ -478,7 +478,7 @@ contains
                     st_blk(id, jb) = 2
                     cycle
                 end if
-                Q2_fm2 = 100.0_dp * Q2(pts(1, j))**2
+                Q2_fm2 = 100.0_dp * Q2(pts(1, j))
                 ierr = 0
                 call calc%calculate_three_QS_parameters(Q2_fm2, d_blk(id, jb), alpha_g(pts(4, j)), &
                     eps_f1(pts(2, j)), eps_f2(pts(3, j)), nucleus, ierr, s1_blk(id, jb), s2_blk(id, jb))
@@ -508,7 +508,7 @@ contains
             do jb = 1, nb
                 j = b0 + jb - 1
                 iq = pts(1, j); i1 = pts(2, j); i2 = pts(3, j); ia = pts(4, j)
-                Q2_fm2 = 100.0_dp * Q2(iq)**2
+                Q2_fm2 = 100.0_dp * Q2(iq)
                 do id = 1, n_d
                     if (st_blk(id, jb) == 2) cycle
                     if (st_blk(id, jb) == 1) then
