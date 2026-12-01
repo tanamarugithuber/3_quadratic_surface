@@ -25,8 +25,16 @@ main は 1 つの原子核について，次の 2 通りの計算ができます
 
 ### コンパイル
 
+手元の PC で使うときの手順（Ubuntu/Debian の例）：
+
 ```bash
-bash build.sh                     # main.exe を作る（FFTW3 と BLAS/LAPACK が必要．OpenBLAS を推奨）
+sudo apt install gfortran libfftw3-dev libopenblas-dev   # 1. 必要なパッケージ（OpenBLAS を推奨）
+git pull                                                  # 2. 最新のコードを取り込む
+bash build.sh                                             # 3. main.exe を作る
+#    最初に "BLAS/LAPACK: ... -lopenblas" と出れば OpenBLAS が使われている
+#    （"-llapack -lblas" と出たら OpenBLAS が見つかっていないので，1. を確認する）
+mkdir -p data                                             # 4. 結果を書くディレクトリ
+OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe       # 5. 実行（OPENBLAS_NUM_THREADS=1 を必ず付ける）
 ```
 
 - コンパイラは `gfortran -O2 -fopenmp` です．FFTW3 の include 先が標準以外なら `FFTW_INC=<fftw3.f03 のあるディレクトリ> FFTW_LIB=<ライブラリのディレクトリ> bash build.sh` とします．
@@ -546,3 +554,4 @@ gfortran -O2 constant_mod.f90 nucleus_mod.f90 micro_constant_mod.f90 zero_point_
 * 2026/10/18: [八重極変形 ε3 と重心の ε1，振動子基底の打ち切りの修正，零点エネルギー (zero_point_mod)]
 * 2026/10/24: [README に ε3 と零点エネルギーの説明を追加]
 * 2026/12/01: [3QS の計算（形，FRLDM，シェル補正，障壁の基準，OpenMP 並列化）と ε の計算の流れ・入力・コンパイルの説明を追加]
+* 2026/12/01: [Q2 の入力を b 単位に，quad_matrix の dgemm 化と OpenBLAS の使い方（ビルドの確認と OPENBLAS_NUM_THREADS=1）を追加]
