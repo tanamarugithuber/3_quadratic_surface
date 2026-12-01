@@ -271,6 +271,7 @@ FRLDM+Shell+BCS の計算に使わないファイルは not_use/ にまとめて
 - 旧方式（格子 + Lanczos / 虚時間）：Micro_potential_mod.f90，EV_Lanczos.f90，Imarginary_time_mod.f90，calculate_potential_mod.f90，fundamental/（CG_method_mod.f90，3Dderivative_mod.f90，3Dderivative_cp_mod.f90，calculate_vector_cp.f90，common_func_mod.f90，FFT_integral_mod.f90）
 - FALR 法のクーロン計算：calculate_coulomb_FFT.f90，test_coulomb_fft.f90（Hockney 法に置き換えました）
 - その他：io_mod.f90（空），data.text（以前の出力）
+- Windows 用のバッチファイル：.bat（旧方式のビルド，fundamental/ を参照），delete.bat，execute.bat（ビルドと実行は build.sh を使います）
 
 ## 原子核の形 (shape_mod.f90)
 
