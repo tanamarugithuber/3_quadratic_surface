@@ -1,5 +1,5 @@
 #!/bin/bash
-# FRLDM + Shell + pairing (main.exe). Needs FFTW3 and LAPACK.
+# FRLDM + Shell + pairing (main.exe). Needs FFTW3 and LAPACK/BLAS (OpenBLAS recommended).
 # FFTW3 の include 先が標準以外なら FFTW_INC (と FFTW_LIB) で指定:
 #   FFTW_INC=/opt/fftw/include FFTW_LIB=/opt/fftw/lib ./build.sh
 set -e
@@ -17,7 +17,23 @@ if [ ! -f "$FFTW_INC/fftw3.f03" ]; then
     echo "  別の場所にある場合: FFTW_INC=<fftw3.f03 のあるディレクトリ> ./build.sh" >&2
     exit 1
 fi
-LIBS="-lfftw3 -llapack"
+# BLAS/LAPACK: an optimised library (OpenBLAS) is used if it is installed, otherwise the
+# reference LAPACK + BLAS. Override with LAPACK_LIBS, e.g. LAPACK_LIBS="-lmkl_rt" ./build.sh
+#   OpenBLAS の入れ方  Ubuntu/Debian: sudo apt install libopenblas-dev
+#                     Fedora/RHEL  : sudo dnf install openblas-devel
+#                     macOS        : brew install openblas
+# 実行時は OPENBLAS_NUM_THREADS=1 を推奨 (OpenMP の並列と OpenBLAS のスレッドが重なって遅くなるのを防ぐ)
+if [ -z "$LAPACK_LIBS" ]; then
+    if pkg-config --exists openblas 2>/dev/null; then
+        LAPACK_LIBS="$(pkg-config --libs openblas)"
+    elif ls /usr/lib*/libopenblas.* /usr/lib/*/libopenblas.* /usr/local/lib/libopenblas.* >/dev/null 2>&1; then
+        LAPACK_LIBS="-lopenblas"
+    else
+        LAPACK_LIBS="-llapack -lblas"
+    fi
+fi
+echo "BLAS/LAPACK: $LAPACK_LIBS"
+LIBS="-lfftw3 $LAPACK_LIBS"
 [ -n "$FFTW_LIB" ] && LIBS="-L$FFTW_LIB $LIBS"
 
 rm -f *.mod
