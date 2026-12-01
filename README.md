@@ -26,13 +26,14 @@ main は 1 つの原子核について，次の 2 通りの計算ができます
 ### コンパイル
 
 ```bash
-bash build.sh                     # main.exe を作る（FFTW3 と LAPACK が必要）
+bash build.sh                     # main.exe を作る（FFTW3 と BLAS/LAPACK が必要．OpenBLAS を推奨）
 ```
 
 - コンパイラは `gfortran -O2 -fopenmp` です．FFTW3 の include 先が標準以外なら `FFTW_INC=<fftw3.f03 のあるディレクトリ> FFTW_LIB=<ライブラリのディレクトリ> bash build.sh` とします．
-- 足りないパッケージは build.sh のエラーメッセージに出ます（Ubuntu/Debian なら `sudo apt install gfortran libfftw3-dev liblapack-dev`）．
+- 足りないパッケージは build.sh のエラーメッセージに出ます（Ubuntu/Debian なら `sudo apt install gfortran libfftw3-dev libopenblas-dev`）．
+- BLAS/LAPACK は，OpenBLAS が入っていればそれを，なければ参照実装（`-llapack -lblas`）を使います．使ったライブラリは build.sh の最初に `BLAS/LAPACK: ...` と表示されます．別のライブラリ（MKL など）を使うときは `LAPACK_LIBS="-lmkl_rt" bash build.sh` のように指定します．参照実装だと対角化（zheev）と行列要素（quad_matrix の dgemm）が数倍遅くなります．
 - build.sh は前回の `*.mod`，`*.o`，`*.exe` を消してから，依存の順（constant_mod → nucleus_mod → shape_mod → grid_mod → calculate_potential_hockney → frldm_mod → micro_constant_mod → ho_basis_mod → potential_gh_mod → shell_bcs_mod → zero_point_mod → three_QS_calculation_mod → main）にコンパイルします．
-- 実行時のスレッド数は `OMP_NUM_THREADS` で決まります．build.sh の中の `export OMP_NUM_THREADS=4` はビルド中だけ有効なので，実行するときに `OMP_NUM_THREADS=4 ./main.exe` のように指定してください．
+- 実行時のスレッド数は `OMP_NUM_THREADS` で決まります．build.sh の中の `export OMP_NUM_THREADS=4` はビルド中だけ有効なので，実行するときに `OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe` のように指定してください．`OPENBLAS_NUM_THREADS=1` は，OpenMP のスレッドの中で OpenBLAS がさらにスレッドを作って CPU を取り合うのを防ぎます（3QS のテストで約 1 割速くなりました）．
 - 結果は実行したディレクトリの `data/` に書きます．`data/` がないと警告を出して書きません（計算はします）．
 
 ### 入力ファイル
@@ -162,8 +163,8 @@ bash build.sh                     # main.exe を作る（FFTW3 と LAPACK が必
 
 - 格子点どうしは独立なので，`run_3QS_grid` は格子点について OpenMP で並列に計算します．(Q2, ε_f1, ε_f2, α_g) の点を 2048 点ずつのブロックにまとめ，ブロック内の (点, d) の組を各スレッドが 1 つずつ計算します．結果はブロックごとに逐次と同じ順番で書くので，出力はスレッド数によりません．1 形状終わるごとに進捗（`progress: ...`）を出します．
 - frldm_mod と ho_basis_mod の中の OpenMP のループは，ここでは 1 スレッドで動きます（入れ子の並列は既定で無効）．
-- 1 形状は 1 スレッドで約 3.8 秒です（Z = 110, N = 148，n_gh = 32）．そのうち B_1, B_3 は約 1 割で，残りはシェル補正（ポテンシャルの行列要素と対角化）です．
-- 90 形状のテスト（4 コア）は全体で約 230 秒（格子 186 秒 + 基底状態と零点エネルギー約 45 秒）でした．格子全体（約 530 万点）は 4 コアで数か月かかるので，スパコンなどで範囲を分けて計算してください．
+- 1 形状は 1 スレッドで約 3.8 秒です（Z = 110, N = 148，n_gh = 44，OpenBLAS）．内訳は，求積点上のポテンシャル（`on_grid`）約 2.0 秒，行列要素（`quad_matrix`，8 回）約 0.3 秒，対角化（zheev，2 回）約 0.5 秒，B_1, B_3 約 0.35 秒です．参照実装の LAPACK と以前の quad_matrix では約 6.0 秒でした．
+- 90 形状のテスト（4 コア，n_gh = 32，参照実装の LAPACK）は全体で約 230 秒（格子 186 秒 + 基底状態と零点エネルギー約 45 秒）でした．OpenBLAS と dgemm にしてからは，9 形状で 11.5 秒 → 7.5 秒です．格子全体（約 530 万点）は 4 コアで数か月かかるので，スパコンなどで範囲を分けて計算してください．
 - OpenMP は 1 ノードの中だけで効きます．複数ノードを使うときは，`Q2_min, Q2_max` などで範囲を分けた入力を別々のジョブにします．出力ファイル名は核ごとに固定（data/3QS_ZZZ_NNN.txt）なので，ジョブごとに別のディレクトリで実行してください．
 
 ### FRDM2012 の表の形でまとめて計算する
@@ -309,7 +310,7 @@ gfortran -O2 -fopenmp -I/usr/include constant_mod.f90 nucleus_mod.f90 shape_mod.
 三軸変形核の一粒子準位を変形調和振動子基底の行列対角化で求めるモジュールです．ポテンシャル・∇V₁はGauss–Hermite求積点 `basis%point(axis,i)` 上で与えます．LAPACK (dstev, zheev) が必要です．
 
 ```bash
-gfortran -O2 -fopenmp constant_mod.f90 ho_basis_mod.f90 test_ho_basis.f90 -llapack -o test_ho_basis.exe
+gfortran -O2 -fopenmp constant_mod.f90 ho_basis_mod.f90 test_ho_basis.f90 -lopenblas -o test_ho_basis.exe
 ./test_ho_basis.exe
 ```
 
@@ -323,7 +324,7 @@ gfortran -O2 -fopenmp constant_mod.f90 ho_basis_mod.f90 test_ho_basis.f90 -llapa
 - `on_grid(..., d2h=.true.)` で鏡映対称性を使い，1/8 の点だけを計算します．shell_bcs_mod は ε3 = 0 のときだけ d2h を使います．
 
 ```bash
-gfortran -O2 -fopenmp constant_mod.f90 shape_mod.f90 ho_basis_mod.f90 potential_gh_mod.f90 test_potential_gh.f90 -llapack -o test_potential_gh.exe
+gfortran -O2 -fopenmp constant_mod.f90 shape_mod.f90 ho_basis_mod.f90 potential_gh_mod.f90 test_potential_gh.f90 -lopenblas -o test_potential_gh.exe
 ./test_potential_gh.exe
 ```
 
@@ -386,7 +387,7 @@ gfortran -O2 -fopenmp -I/usr/include constant_mod.f90 calculate_potential_hockne
    - r_mic = 3.2 MeV は Lipkin–Nogami 用の値です．BCS で使う場合は合わせ直す必要があります．
 
 ```bash
-gfortran -O2 -fopenmp constant_mod.f90 nucleus_mod.f90 shape_mod.f90 micro_constant_mod.f90 ho_basis_mod.f90 potential_gh_mod.f90 shell_bcs_mod.f90 test_shell_bcs.f90 -llapack -o test_shell_bcs.exe
+gfortran -O2 -fopenmp constant_mod.f90 nucleus_mod.f90 shape_mod.f90 micro_constant_mod.f90 ho_basis_mod.f90 potential_gh_mod.f90 shell_bcs_mod.f90 test_shell_bcs.f90 -lopenblas -o test_shell_bcs.exe
 ./test_shell_bcs.exe
 ```
 
@@ -523,7 +524,8 @@ gfortran -O2 constant_mod.f90 nucleus_mod.f90 micro_constant_mod.f90 zero_point_
 - 零点エネルギー：基底状態が三軸非対称な核で慣性を補間する処理（FRDM2012 Sec. 2.11）は入れていません．
 - 零点エネルギー：²⁴⁰Pu で表より 0.2 MeV 高い原因は分かっていません．
 - 基底状態の探索は軸対称 (ε2, ε3, ε4, ε6) だけです．γ を含む探索，最小値の補間，重い核で分裂アイソマーの極小を基底状態としない規則（FRDM2012 3 章の手順 5）は入れていません．
-- D2h 対称性によるハミルトニアンのブロック対角化（ho_basis_mod の TODO）．速くなりますが結果は変わりません．3QS では x, y の鏡映対称性は常に，z のパリティは左右対称な形だけで使えます．
+- D2h 対称性によるハミルトニアンのブロック対角化（ho_basis_mod の TODO）．速くなりますが結果は変わりません．
+- 1 形状の時間の半分以上は `potential_gh_mod` の `on_grid`（Gauss–Hermite 点 n_gh³ 個での折りたたみポテンシャルの評価）です．3QS では x, y の鏡映対称性は常に，z のパリティは左右対称な形だけで使えます．
 - 3QS：grid_mod（`use_grid`）は ε の形だけです．一粒子ポテンシャルの表面積分のパネルは z_1, z_2 で分けていません．
 - 3QS：(ε_f1, ε_f2, α_g) ↔ (ε_f2, ε_f1, −α_g) の鏡映対称性で計算点を半分にすること，途中からの再開，浸水法による鞍点の探索は入れていません．
 

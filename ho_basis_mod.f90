@@ -23,7 +23,7 @@ module ho_basis_mod
     !   Energy : MeV
     !   Length : fm
     !
-    ! Requires LAPACK (dstev, zheev).
+    ! Requires LAPACK (dstev, zheev) and BLAS (dgemm in quad_matrix).
     !---------------------------
     ! 【日本語での説明】
     ! 変形 (デカルト) 調和振動子基底で一粒子ハミルトニアン h = T + V + V_so の行列を作り,
@@ -333,8 +333,8 @@ module ho_basis_mod
             real(dp), intent(in) :: Lx(0:,:), Rx(0:,:), Ly(0:,:), Ry(0:,:), Lz(0:,:), Rz(0:,:)
             real(dp), intent(in) :: F(:,:,:)
             real(dp), intent(out) :: M(this%n_states, this%n_states)
-            real(dp), allocatable :: A1(:,:,:,:), A2(:,:,:,:,:)
-            integer :: nm, ng, i, j, k, p, q, py, qy, a, b
+            real(dp), allocatable :: A1(:,:,:,:), A2(:,:,:,:,:), Wz(:,:,:), Wy(:,:,:)
+            integer :: nm, ng, n1, i, p, q, a, b
             real(dp) :: s
 
             nm = this%n_ax_max
@@ -342,37 +342,37 @@ module ho_basis_mod
             if (size(F, 1) /= ng .or. size(F, 2) /= ng .or. size(F, 3) /= ng) &
                 stop "quad_matrix: F must be given on the n_gh^3 quadrature points"
 
-            ! A1(i,j,p,q) = sum_k Lz(p,k) Rz(q,k) F(i,j,k)
-            allocate(A1(ng, ng, 0:nm, 0:nm))
-            A1 = 0.0_dp
-            !$omp parallel do collapse(2) default(none) private(p, q, k) shared(A1, Lz, Rz, F, nm, ng)
+            ! The first two contractions are matrix products (BLAS dgemm):
+            !   A1(ij, pq) = sum_k F(ij, k) Wz(k, pq),       Wz(k, p, q) = Lz(p,k) Rz(q,k)
+            !   A2(i, py qy, pq) = sum_j A1(i, j, pq) Wy(j, py qy) for each pq,
+            !                                                  Wy(j, py, qy) = Ly(py,j) Ry(qy,j)
+            ! 【日本語】最初の 2 回の縮約は行列積 (BLAS の dgemm) で計算する.
+            !   A1 = F (ng^2 x ng) * Wz (ng x (nm+1)^2)
+            !   A2(:, :, pq) = A1(:, :, pq) (ng x ng) * Wy (ng x (nm+1)^2)   (pq ごと)
+            n1 = nm + 1
+            allocate(Wz(ng, 0:nm, 0:nm), Wy(ng, 0:nm, 0:nm))
             do q = 0, nm
                 do p = 0, nm
-                    do k = 1, ng
-                        A1(:, :, p, q) = A1(:, :, p, q) + Lz(p, k) * Rz(q, k) * F(:, :, k)
-                    end do
+                    Wz(:, p, q) = Lz(p, :) * Rz(q, :)
+                    Wy(:, p, q) = Ly(p, :) * Ry(q, :)
                 end do
             end do
-            !$omp end parallel do
+
+            ! A1(i,j,p,q) = sum_k Lz(p,k) Rz(q,k) F(i,j,k)
+            allocate(A1(ng, ng, 0:nm, 0:nm))
+            call dgemm('N', 'N', ng * ng, n1 * n1, ng, 1.0_dp, F, ng * ng, Wz, ng, 0.0_dp, A1, ng * ng)
 
             ! A2(i,py,qy,p,q) = sum_j Ly(py,j) Ry(qy,j) A1(i,j,p,q)
             allocate(A2(ng, 0:nm, 0:nm, 0:nm, 0:nm))
-            A2 = 0.0_dp
-            !$omp parallel do collapse(2) default(none) private(p, q, py, qy, j) &
-            !$omp shared(A1, A2, Ly, Ry, nm, ng)
+            !$omp parallel do collapse(2) default(none) private(p, q) shared(A1, A2, Wy, nm, ng, n1)
             do q = 0, nm
                 do p = 0, nm
-                    do qy = 0, nm
-                        do py = 0, nm
-                            do j = 1, ng
-                                A2(:, py, qy, p, q) = A2(:, py, qy, p, q) + Ly(py, j) * Ry(qy, j) * A1(:, j, p, q)
-                            end do
-                        end do
-                    end do
+                    call dgemm('N', 'N', ng, n1 * n1, ng, 1.0_dp, A1(1, 1, p, q), ng, Wy, ng, &
+                               0.0_dp, A2(1, 0, 0, p, q), ng)
                 end do
             end do
             !$omp end parallel do
-            deallocate(A1)
+            deallocate(A1, Wz, Wy)
 
             ! M(a,b) = sum_i Lx(n'x,i) Rx(nx,i) A2(i,n'y,ny,n'z,nz)
             ! TODO: skip pairs forbidden by the D2h selection rules
