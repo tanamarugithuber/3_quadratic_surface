@@ -54,6 +54,8 @@ def run_one(r, args):
     nml = os.path.join(args.workdir, name + ".nml")
     log = os.path.join(args.workdir, name + ".log")
     with open(nml, "w") as f:
+        # main reads &first_input from the file first (shape_type), then &frldm_input
+        f.write("&first_input\n  shape_type = 'epsilon'\n/\n")
         f.write("&frldm_input\n")
         f.write("  Z = %d, N = %d,\n" % (r["Z"], r["N"]))
         f.write("  eps2 = %.2f, gamma_deg = 0.0, eps3 = %.2f, eps4 = %.2f, eps6 = %.2f,\n"
