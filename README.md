@@ -209,6 +209,14 @@ bash build_immersion.sh                          # immersion.exe を作る（gfo
 
 **読み込み**（pes_reader_mod.f90）：`pes%E(iq, id, i1, i2, ia)` に E_pot − E_gs − E_zp，`pes%computed(...)` に点があるかどうかが入ります．ファイルにない点は `E = E_missing`（1000 MeV）なので，immersion では水が入らない壁になります．`pes%lowest_point()` は一番低い点の番号を返します．
 
+**隣の点**（pes_reader_mod.f90）：d の格子は (Q2, ε_f1, ε_f2, α_g) ごとに違うので，隣の点を次のように決めます．全部のファイルを読んだ後に 1 回 `call pes%build_neighbors()` を呼び，`call pes%neighbors(p, nb, n_nb)` で点 `p(5)` の隣 `nb(:, 1:n_nb)` を得ます．
+
+- d の方向：同じ (Q2, ε_f1, ε_f2, α_g) の `id − 1` と `id + 1`．
+- Q2, ε_f1, ε_f2, α_g の方向：その番号を ±1 した先の 15 点（計算された点だけ）のうち，|d − d'| が最小の点．
+- 対称化：「A の隣が B」または「B の隣が A」なら A と B を隣どうしにします（片方向だけだと隣の関係が非対称になり，水を入れる向きで結果が変わるため）．
+- 計算されていない点は隣になりません．1 点の隣は最大 `max_neighbors` = 122 点です．
+- テスト：`gfortran pes_reader_mod.f90 test_pes_neighbors.f90 -o test_pes_neighbors.exe && ./test_pes_neighbors.exe`
+
 ### FRDM2012 の表の形でまとめて計算する
 
 FRDM2012 の Table 1（9318 核）の ε2, ε3, ε4, ε6，E_s+p，M_th，M_exp（AME2003），M_th^FL を data/frdm2012_table.dat にしてあります（tools/parse_frdm2012_table.py で thesis/FRLDM_2012.pdf から作りました）．tools/run_frdm2012_shapes.py は，この表の形（γ = 0）で main.exe を核ごとに走らせ，E_mac，E_s+p，E_zp，M_th を表の値と並べて書き出します．

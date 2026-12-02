@@ -13,13 +13,15 @@ module pes_reader_mod
     !         read_file に続けて渡せば 1 つの格子にまとまる. 核, 格子 (大きさと値), n_gh, pairing が
     !         違うファイルは混ぜられない (止まる).
     ! 【途中で止まったファイル】最後の終了行がないファイルは警告を出し, complete = .false. にする.
-    use iso_fortran_env, only: real64
+    use iso_fortran_env, only: real64, int8
     implicit none
     private
     integer, parameter :: dp = real64
 
     real(dp), parameter, public :: E_missing = 1.0e3_dp   ! energy of points not in the file [MeV]
     character(8), parameter :: magic = "3QSPES01"          ! first 8 bytes of a binary file
+    ! maximum number of neighbours of one point: 2 along d + 15 (the whole slice) x 8 directions
+    integer, parameter, public :: max_neighbors = 2 + 8 * 15
 
     type, public :: pes_grid
         integer :: Z = 0, N = 0
@@ -43,9 +45,15 @@ module pes_reader_mod
         integer :: n_read = 0                  ! number of points read
         integer :: n_files = 0
         logical :: complete = .true.           ! .false. if a file has no end marker
+        ! nearest-d neighbour (build_neighbors): near(k, iq, id, i1, i2, ia) = id' of the point in the
+        ! slice shifted by one step in direction k whose d is closest to d(iq, id, i1, i2, ia)
+        ! (0: no computed point there). k = 1, 2: iq -/+1, 3, 4: i1 -/+1, 5, 6: i2 -/+1, 7, 8: ia -/+1
+        integer(int8), allocatable :: near(:,:,:,:,:,:)
     contains
         procedure :: read_file => pes_read_file
         procedure :: lowest_point => pes_lowest_point
+        procedure :: build_neighbors => pes_build_neighbors
+        procedure :: neighbors => pes_neighbors
     end type pes_grid
 
 contains
@@ -263,5 +271,114 @@ contains
         integer :: idx(5)
         idx = minloc(this%E, mask=this%computed)
     end function pes_lowest_point
+
+    ! ------------------------------------------------------------------------------------------
+    ! Neighbours on the 3QS grid
+    ! 【日本語】隣の点の決め方
+    !   d の方向       : 同じ (Q2, eps_f1, eps_f2, alpha_g) の id - 1 と id + 1.
+    !   他の 4 つの方向: その座標の番号を ±1 した先の 15 点 (計算された点だけ) のうち,
+    !                    |d - d'| が最小の点.
+    !   対称化         : 「A の隣が B」または「B の隣が A」なら A と B は隣どうし.
+    !                    (d の格子は点ごとに違うので, 片方向だけだと隣の関係が非対称になる.)
+    !   計算されていない点 (computed = .false.) は隣にならず, 隣も持たない.
+    ! 使い方: 全部のファイルを読んだ後に 1 回 call pes%build_neighbors() を呼び,
+    !         call pes%neighbors(p, nb, n_nb) で点 p の隣 nb(:, 1:n_nb) を得る.
+    ! ------------------------------------------------------------------------------------------
+
+    subroutine pes_build_neighbors(this)
+        ! Tabulates the nearest-d point in the neighbouring slices (call after reading all files).
+        class(pes_grid), intent(inout) :: this
+        integer :: iq, id, i1, i2, ia, k, s(5)
+
+        if (.not. allocated(this%E)) error stop "pes_reader_mod: build_neighbors before read_file"
+        if (allocated(this%near)) deallocate(this%near)
+        allocate(this%near(8, this%ng(1), this%ng(2), this%ng(3), this%ng(4), this%ng(5)))
+        this%near = 0_int8
+        do ia = 1, this%ng(5)
+            do i2 = 1, this%ng(4)
+                do i1 = 1, this%ng(3)
+                    do id = 1, this%ng(2)
+                        do iq = 1, this%ng(1)
+                            if (.not. this%computed(iq, id, i1, i2, ia)) cycle
+                            do k = 1, 8
+                                s = [iq, id, i1, i2, ia] + shift(k)
+                                if (any(s < 1) .or. any(s > this%ng)) cycle
+                                this%near(k, iq, id, i1, i2, ia) = int(nearest_d(this, s, &
+                                    this%d(iq, id, i1, i2, ia)), int8)
+                            end do
+                        end do
+                    end do
+                end do
+            end do
+        end do
+    end subroutine pes_build_neighbors
+
+    subroutine pes_neighbors(this, p, nb, n_nb)
+        ! Neighbours nb(:, 1:n_nb) = (iq, id, i1, i2, ia) of the computed point p (symmetric relation).
+        class(pes_grid), intent(in) :: this
+        integer, intent(in) :: p(5)
+        integer, intent(out) :: nb(5, max_neighbors)
+        integer, intent(out) :: n_nb
+        integer :: k, kb, s(5), q(5), j, fwd
+
+        if (.not. allocated(this%near)) error stop "pes_reader_mod: call build_neighbors before neighbors"
+        n_nb = 0
+        if (.not. this%computed(p(1), p(2), p(3), p(4), p(5))) return
+
+        ! along d: id - 1, id + 1
+        do j = -1, 1, 2
+            q = p
+            q(2) = p(2) + j
+            if (q(2) < 1 .or. q(2) > this%ng(2)) cycle
+            if (.not. this%computed(q(1), q(2), q(3), q(4), q(5))) cycle
+            n_nb = n_nb + 1
+            nb(:, n_nb) = q
+        end do
+
+        ! the other four directions
+        do k = 1, 8
+            s = p + shift(k)
+            if (any(s < 1) .or. any(s > this%ng)) cycle
+            kb = k + 1 - 2 * mod(k + 1, 2)     ! opposite direction: 1<->2, 3<->4, ...
+            fwd = this%near(k, p(1), p(2), p(3), p(4), p(5))
+            do j = 1, this%ng(2)
+                q = s
+                q(2) = j
+                if (.not. this%computed(q(1), q(2), q(3), q(4), q(5))) cycle
+                ! p picks q, or q picks p
+                if (j == fwd .or. this%near(kb, q(1), q(2), q(3), q(4), q(5)) == p(2)) then
+                    n_nb = n_nb + 1
+                    nb(:, n_nb) = q
+                end if
+            end do
+        end do
+    end subroutine pes_neighbors
+
+    pure function shift(k) result(s)
+        ! index shift of direction k (1, 2: iq -/+1, 3, 4: i1 -/+1, 5, 6: i2 -/+1, 7, 8: ia -/+1)
+        integer, intent(in) :: k
+        integer :: s(5)
+        integer, parameter :: dim_of(4) = [1, 3, 4, 5]
+        s = 0
+        s(dim_of((k + 1) / 2)) = merge(-1, 1, mod(k, 2) == 1)
+    end function shift
+
+    function nearest_d(this, s, d) result(id_best)
+        ! id of the computed point in the slice s (s(2) ignored) whose d is closest to d (0: none)
+        class(pes_grid), intent(in) :: this
+        integer, intent(in) :: s(5)
+        real(dp), intent(in) :: d
+        integer :: id_best, j
+        real(dp) :: best
+        id_best = 0
+        best = huge(1.0_dp)
+        do j = 1, this%ng(2)
+            if (.not. this%computed(s(1), j, s(3), s(4), s(5))) cycle
+            if (abs(this%d(s(1), j, s(3), s(4), s(5)) - d) < best) then
+                best = abs(this%d(s(1), j, s(3), s(4), s(5)) - d)
+                id_best = j
+            end if
+        end do
+    end function nearest_d
 
 end module pes_reader_mod
