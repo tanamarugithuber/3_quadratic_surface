@@ -8,7 +8,7 @@ program immersion
     ! 【PES との関係】PES を作る main.f90 とは別のプログラム. main.f90 が書いた
     !         data/3QS_ZZZ_NNN.dat を読む (pes_reader_mod).
     ! 【使い方】bash build_immersion.sh
-    !         ./immersion.exe data/3QS_110_148.dat                  (ファイル 1 つ)
+    !         ./immersion.exe data/3QS_110_148.dat                  (ファイル 1 つ, .bin も可)
     !         ./immersion.exe run1/data/3QS_110_148.dat run2/...    (範囲を分けて計算したとき)
     use iso_fortran_env, only: real64
     use pes_reader_mod, only: pes_grid, E_missing
@@ -20,7 +20,7 @@ program immersion
     integer :: i_arg, start(5)
 
     if (command_argument_count() < 1) then
-        print '(a)', " usage: ./immersion.exe data/3QS_ZZZ_NNN.dat [more .dat files of the same nucleus]"
+        print '(a)', " usage: ./immersion.exe data/3QS_ZZZ_NNN.dat [more .dat/.bin files of the same calculation]"
         stop 1
     end if
     do i_arg = 1, command_argument_count()
@@ -33,6 +33,8 @@ program immersion
     print '(a, 5(i0, 1x), a)', " grid (Q2, d, eps_f1, eps_f2, alpha_g): ", pes%ng, ""
     print '(a, i0, a, i0)', " points read: ", pes%n_read, " of ", product(pes%ng)
     print '(a, f12.4, a)', " E_gs + E_zp = ", pes%E_ref, " MeV"
+    print '(a, i0, a, a)', " n_gh = ", pes%n_gh, ", pairing = ", trim(pes%pairing)
+    print '(a, i0, a, l1)', " files: ", pes%n_files, ", all complete: ", pes%complete
 
     start = pes%lowest_point()
     associate (iq => start(1), id => start(2), i1 => start(3), i2 => start(4), ia => start(5))

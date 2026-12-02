@@ -186,12 +186,26 @@ bash build_immersion.sh                          # immersion.exe を作る（gfo
 ./immersion.exe run1/data/3QS_110_148.dat run2/data/3QS_110_148.dat   # 範囲を分けて計算したファイルをまとめて読む
 ```
 
+**PES の出力の設定**（`&first_input`）
+
+```
+  pes_format = 'text',   ! 'text'（既定）なら data/3QS_ZZZ_NNN.dat，'binary' なら data/3QS_ZZZ_NNN.bin
+  out_tag = '',          ! 出力ファイル名（.txt と .dat/.bin）の後ろに付ける文字列．例：'_Q2_26-29'
+  overwrite = .false.,   ! .false. なら出力ファイルがすでにあるとき計算の前に止まる
+```
+
+- 格子全体（約 530 万点）だとテキストの .dat は約 600 MB，バイナリの .bin は約 230 MB で，バイナリの方が速く読めます．immersion.exe はファイルの先頭を見て形式を自動で判定します．
+- 範囲を分けたジョブを同じディレクトリで流すときは，ジョブごとに `out_tag` を変えてください．同じ名前のファイルがあると，`overwrite = .true.` にしない限り上書きせずに止まります．
+
 **data/3QS_ZZZ_NNN.dat の形式**（`#` で始まる行はコメント）
 
-- 最初のデータ行：`Z N n_Q2 n_d n_eps_f1 n_eps_f2 n_alpha_g E_gs+E_zp[MeV]`（格子の大きさは 45 15 15 15 35）
+- ヘッダ：`Z N n_Q2 n_d n_eps_f1 n_eps_f2 n_alpha_g n_gh pairing E_gs+E_zp[MeV]` の 1 行（格子の大きさは 45 15 15 15 35）．続けて Q2 [b]，ε_f1，ε_f2，α_g の格子の値と，入力範囲 `Q2_min Q2_max d_neck_min d_neck_max eps_f1_min eps_f1_max eps_f2_min eps_f2_max alpha_g_min alpha_g_max` を書きます．
 - 続く行（1 形状 1 行）：`iq id i1 i2 ia Q2[b] d[fm] eps_f1 eps_f2 alpha_g E_pot[MeV] E_pot-E_gs-E_zp[MeV]`
+- 最後の行：`# end n_ok n_skip`．この行がないファイルは途中で止まったジョブのもので，immersion.exe は警告を出します（`pes%complete = .false.`）．
 - `iq, id, i1, i2, ia` は (Q2, d, ε_f1, ε_f2, α_g) の格子の番号（1 から）です．d の格子は (Q2, ε_f1, ε_f2, α_g) ごとに違い，`id = 1` が首の一番太い形です．隣の点は番号を ±1 した点です．
 - 非物理的な形や入力範囲の外の点は書かれません．
+- .bin は同じ内容のバイナリ（stream）です．先頭 8 バイトが `3QSPES01` で，1 形状は `iq id i1 i2 ia`（整数）と `d E_pot E_pot-E_gs-E_zp`（倍精度），最後は `-1 n_ok n_skip` です．
+- 複数のファイルを読むとき，核，格子（大きさと値），n_gh，pairing，E_gs + E_zp のどれかが違うと immersion.exe は止まります．
 
 **読み込み**（pes_reader_mod.f90）：`pes%E(iq, id, i1, i2, ia)` に E_pot − E_gs − E_zp，`pes%computed(...)` に点があるかどうかが入ります．ファイルにない点は `E = E_missing`（1000 MeV）なので，immersion では水が入らない壁になります．`pes%lowest_point()` は一番低い点の番号を返します．
 
