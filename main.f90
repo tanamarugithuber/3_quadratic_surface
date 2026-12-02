@@ -121,12 +121,20 @@ program main
     real(dp) :: eps4_min = -0.12_dp, eps4_max = 0.12_dp, d_eps4 = 0.04_dp
     real(dp) :: eps3_max = 0.20_dp, eps6_min = -0.08_dp, eps6_max = 0.08_dp
     real(dp) :: d_eps = 0.01_dp, d_eps_start = 0.04_dp
+    ! PES output for immersion.f90 (3QS only, namelist &first_input)
+    !   pes_format : 'text' -> data/3QS_ZZZ_NNN<out_tag>.dat, 'binary' -> data/3QS_ZZZ_NNN<out_tag>.bin
+    !   out_tag    : appended to the output file names (.txt and .dat/.bin), e.g. '_Q2_26-29'
+    !   overwrite  : .false. -> stop before the calculation if the output files already exist
+    character(8) :: pes_format = 'text'
+    character(64) :: out_tag = ''
+    logical :: overwrite = .false.
     namelist /first_input/ Z, N, shape_type, pairing, n_gh, use_grid, h, n_times, search, search_method, &
                             Q2_min, Q2_max, d_neck_min, d_neck_max, alpha_g_min, alpha_g_max, eps_f1_min, &
                             eps_f1_max, eps_f2_min, eps_f2_max, make_table, &
                             eps2, gamma_deg, eps3, eps4, eps6, zpe, n_gh_search, &
                             eps2_min, eps2_max, d_eps2, eps4_min, eps4_max, d_eps4, &
-                            eps3_max, eps6_min, eps6_max, d_eps, d_eps_start
+                            eps3_max, eps6_min, eps6_max, d_eps, d_eps_start, &
+                            pes_format, out_tag, overwrite
 
     namelist /frldm_input/ Z, N, eps2, gamma_deg, eps3, eps4, eps6, pairing, n_gh, use_grid, h, n_times, &
                            search, search_method, eps2_min, eps2_max, d_eps2, eps4_min, eps4_max, d_eps4, &
@@ -185,6 +193,7 @@ program main
         ! ground state and zero-point energy in the epsilon parametrisation (as PRC 79 (2009) 064304:
         ! E_zp is added to the ground state only, not to the 3QS points), then the 3QS grid with
         ! E_pot - (E_gs + E_zp) as the barrier-height reference
+        call check_3QS_output_files()
         call ground_state_reference_3QS(E_ref_3QS)
         call run_3QS_grid(E_ref_3QS)
 
@@ -333,6 +342,8 @@ contains
         !   3. three_QS_shape_from -> shape (surface_shape) -> FRLDM macroscopic energy
         !   4. shell_bcs_calculation_3QS -> E_shell + E_pair;  E_pot = E_mac + E_s+p
         ! Results are written to data/3QS_ZZZ_NNN.txt (one line per physical grid point).
+        ! The same points are written to data/3QS_ZZZ_NNN.dat (.bin if pes_format = 'binary') with their grid indices
+        ! (iq, id, i1, i2, ia) for the immersion program (immersion.f90).
         ! use_grid is not available for 3QS (grid_mod builds epsilon shapes); no zero-point energy.
         !
         ! OpenMP: the grid points are independent, so the loop runs in parallel over the points
@@ -372,8 +383,8 @@ contains
         logical, allocatable :: ok_init(:)
         real(dp) :: Q2_fm2, t_start
         integer :: iq, i1, i2, ia, id, ierr, n_ok, n_skip, unit_out, ios_out, n_pts, j, jb, m, b0, nb, n_thr
+        integer :: unit_dat, ios_dat             ! data/3QS_ZZZ_NNN.dat (input of immersion.f90)
         integer :: n_done, n_step                ! progress: (point, d_neck) pairs done in the block
-        character(8) :: z_str, n_str
 
         if (use_grid) print '(a)', " note: use_grid is ignored for 3QS (B_1, B_3 from surface integrals)"
 
@@ -382,17 +393,21 @@ contains
         nucleus%semi1 = nucleus%R0 * (Z + N)**(1.0_dp / 3.0_dp)
         call nucleus%calculate_fundamental_properties()
 
-        write(z_str, '(I3.3)') Z
-        write(n_str, '(I3.3)') N
-        open(newunit=unit_out, file="data/3QS_"//trim(z_str)//"_"//trim(n_str)//".txt", status="replace", &
+        open(newunit=unit_out, file=out_base_3QS()//".txt", status="replace", &
             action="write", iostat=ios_out)
         if (ios_out /= 0) then
-            write(*,*) "warning: cannot open data/3QS_"//trim(z_str)//"_"//trim(n_str)//".txt (no data directory?)"
+            write(*,*) "warning: cannot open "//out_base_3QS()//".txt (no data directory?)"
         else
             write(unit_out, '(a)') "#  Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2     sigma1     sigma2" // &
                 "       B_s       B_1       B_3     E_mac[MeV]  E_shell[MeV]   E_pair[MeV]    E_pot[MeV]" // &
                 "  E_pot-E_gs-E_zp[MeV]"
         end if
+        ! PES for the immersion program: grid indices + coordinates + energies, one line per
+        ! computed shape. Points that are not written (unphysical shapes, outside the input
+        ! ranges) are treated as dry walls by immersion.f90.
+        ! 【日本語】immersion.f90 が読む PES. 格子の番号 (iq, id, i1, i2, ia) と座標, エネルギーを
+        !         1 形状 1 行で書く. 書かれない点 (非物理的な形, 入力範囲の外) は immersion 側で壁になる.
+        call open_pes_file(unit_dat, ios_dat, E_ref, n_d)
 
         ! (Q2, eps_f1, eps_f2, alpha_g) points inside the input ranges, in the serial loop order
         n_pts = 0
@@ -522,17 +537,122 @@ contains
                         if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, 4f14.4, f20.4)') &
                             Q2_fm2 / 100.0_dp, d_blk(id, jb), alpha_g(ia), eps_f1(i1), eps_f2(i2), &
                             r(1), r(2), r(3), r(4), r(5), r(6), r(7), r(8), r(6) + r(9), r(6) + r(9) - E_ref
+                        if (ios_dat == 0) then
+                            if (pes_format == 'binary') then
+                                write(unit_dat) iq, id, i1, i2, ia, d_blk(id, jb), r(6) + r(9), r(6) + r(9) - E_ref
+                            else
+                                write(unit_dat, '(5i4, f10.4, f9.4, 3f8.3, f16.6, f22.6)') &
+                                    iq, id, i1, i2, ia, Q2_fm2 / 100.0_dp, d_blk(id, jb), eps_f1(i1), eps_f2(i2), &
+                                    alpha_g(ia), r(6) + r(9), r(6) + r(9) - E_ref
+                            end if
+                        end if
                     end associate
                 end do
             end do
             if (ios_out == 0) flush(unit_out)
+            if (ios_dat == 0) flush(unit_dat)
             deallocate(d_blk, s1_blk, s2_blk, ok_init, st_blk, r_blk)
         end do
         three_QS_verbose = .true.
         if (ios_out == 0) close(unit_out)
+        ! end marker: immersion.f90 warns about files without it (job stopped before the end)
+        if (ios_dat == 0) then
+            if (pes_format == 'binary') then
+                write(unit_dat) -1, n_ok, n_skip
+            else
+                write(unit_dat, '(a, 2i10)') "# end n_ok n_skip ", n_ok, n_skip
+            end if
+            close(unit_dat)
+        end if
         print '(a, i0, a, i0, a)', " 3QS grid: ", n_ok, " shapes computed, ", n_skip, " unphysical points skipped"
         !$ print '(a, f10.1, a)', " 3QS grid: wall time ", omp_get_wtime() - t_start, " s"
     end subroutine run_3QS_grid
+
+    function out_base_3QS() result(base)
+        ! data/3QS_ZZZ_NNN<out_tag> (without the extension)
+        character(:), allocatable :: base
+        character(8) :: z_str, n_str
+        write(z_str, '(I3.3)') Z
+        write(n_str, '(I3.3)') N
+        base = "data/3QS_" // trim(z_str) // "_" // trim(n_str) // trim(out_tag)
+    end function out_base_3QS
+
+    function pes_file_3QS() result(name)
+        ! PES file for immersion.f90: .dat (pes_format = 'text') or .bin (pes_format = 'binary')
+        character(:), allocatable :: name
+        if (pes_format == 'binary') then
+            name = out_base_3QS() // ".bin"
+        else
+            name = out_base_3QS() // ".dat"
+        end if
+    end function pes_file_3QS
+
+    subroutine check_3QS_output_files()
+        ! Stops before the (long) calculation if pes_format is unknown or if the output files
+        ! exist and overwrite = .false.
+        ! 【日本語】計算の前に, 出力ファイルがすでにあれば止める (overwrite = .true. なら上書きする).
+        !         範囲を分けて同じディレクトリで計算するときは out_tag で名前を変える.
+        logical :: ex_txt, ex_pes
+        if (pes_format /= 'text' .and. pes_format /= 'binary') &
+            stop "main: pes_format must be 'text' or 'binary'"
+        if (overwrite) return
+        inquire(file=out_base_3QS()//".txt", exist=ex_txt)
+        inquire(file=pes_file_3QS(), exist=ex_pes)
+        if (ex_txt .or. ex_pes) then
+            print '(a)', " main: output file exists: " // out_base_3QS() // ".txt or " // pes_file_3QS()
+            print '(a)', "       set out_tag (e.g. out_tag = '_Q2_26-29') or overwrite = .true. in &first_input"
+            stop 1
+        end if
+    end subroutine check_3QS_output_files
+
+    subroutine open_pes_file(unit_dat, ios_dat, E_ref, n_d)
+        ! Opens the PES file for immersion.f90 and writes its header: Z, N, grid sizes, n_gh,
+        ! pairing, E_gs + E_zp, the grid values of Q2, eps_f1, eps_f2, alpha_g and the input
+        ! ranges. The format is read by pes_reader_mod.f90 (see README).
+        ! 【日本語】immersion.f90 用の PES ファイルを開き, 計算条件と格子の値をヘッダに書く.
+        integer, intent(out) :: unit_dat, ios_dat
+        real(dp), intent(in) :: E_ref
+        integer, intent(in) :: n_d
+        real(dp) :: ranges(10)
+        character(8) :: pair8
+
+        ranges = [Q2_min, Q2_max, d_neck_min, d_neck_max, eps_f1_min, eps_f1_max, &
+                  eps_f2_min, eps_f2_max, alpha_g_min, alpha_g_max]
+        pair8 = pairing
+        if (pes_format == 'binary') then
+            open(newunit=unit_dat, file=pes_file_3QS(), status="replace", action="write", &
+                access="stream", form="unformatted", iostat=ios_dat)
+        else
+            open(newunit=unit_dat, file=pes_file_3QS(), status="replace", action="write", iostat=ios_dat)
+        end if
+        if (ios_dat /= 0) then
+            write(*,*) "warning: cannot open " // pes_file_3QS() // " (no data directory?)"
+            return
+        end if
+
+        if (pes_format == 'binary') then
+            write(unit_dat) "3QSPES01", Z, N, size(Q2), n_d, size(eps_f1), size(eps_f2), size(alpha_g), &
+                n_gh, pair8, E_ref, Q2, eps_f1, eps_f2, alpha_g, ranges
+            return
+        end if
+        write(unit_dat, '(a, i0, a, i0)') "# 3QS PES for immersion.f90: Z = ", Z, ", N = ", N
+        write(unit_dat, '(a)') "# Z N n_Q2 n_d n_eps_f1 n_eps_f2 n_alpha_g n_gh pairing E_gs+E_zp[MeV]"
+        write(unit_dat, '(8i6, 2x, a, f16.6)') Z, N, size(Q2), n_d, size(eps_f1), size(eps_f2), size(alpha_g), &
+            n_gh, "'" // trim(pairing) // "'", E_ref
+        write(unit_dat, '(a)') "# Q2 grid [b]"
+        write(unit_dat, '(5es24.16)') Q2
+        write(unit_dat, '(a)') "# eps_f1 grid"
+        write(unit_dat, '(5es24.16)') eps_f1
+        write(unit_dat, '(a)') "# eps_f2 grid"
+        write(unit_dat, '(5es24.16)') eps_f2
+        write(unit_dat, '(a)') "# alpha_g grid"
+        write(unit_dat, '(5es24.16)') alpha_g
+        write(unit_dat, '(a)') "# ranges: Q2_min Q2_max d_neck_min d_neck_max eps_f1_min eps_f1_max" // &
+            " eps_f2_min eps_f2_max alpha_g_min alpha_g_max"
+        write(unit_dat, '(5es24.16)') ranges
+        write(unit_dat, '(a)') "#  iq  id  i1  i2  ia    Q2[b]    d[fm]  eps_f1  eps_f2 alpha_g" // &
+            "      E_pot[MeV]  E_pot-E_gs-E_zp[MeV]"
+    end subroutine open_pes_file
 
     subroutine grid_search()
         ! E_pot on the full (eps2, eps4) grid, eps3 and eps6 fixed at the input values

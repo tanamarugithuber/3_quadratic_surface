@@ -1,0 +1,57 @@
+program immersion
+    ! Immersion (flooding) method on the 3QS potential-energy surface
+    ! (Moller et al., PRC 79, 064304 (2009), Sec. III B-E).
+    ! This program is separate from main.f90: main.f90 (shape_type = '3QS') writes the PES to
+    ! data/3QS_ZZZ_NNN.dat, and this program reads it and runs the immersion method.
+    ! 【日本語】
+    ! 【目的】3QS の PES の上で immersion 法を行い, 核分裂経路を探す.
+    ! 【PES との関係】PES を作る main.f90 とは別のプログラム. main.f90 が書いた
+    !         data/3QS_ZZZ_NNN.dat を読む (pes_reader_mod).
+    ! 【使い方】bash build_immersion.sh
+    !         ./immersion.exe data/3QS_110_148.dat                  (ファイル 1 つ, .bin も可)
+    !         ./immersion.exe run1/data/3QS_110_148.dat run2/...    (範囲を分けて計算したとき)
+    use iso_fortran_env, only: real64
+    use pes_reader_mod, only: pes_grid, E_missing
+    implicit none
+    integer, parameter :: dp = real64
+
+    type(pes_grid) :: pes
+    character(512) :: file_name
+    integer :: i_arg, start(5)
+
+    if (command_argument_count() < 1) then
+        print '(a)', " usage: ./immersion.exe data/3QS_ZZZ_NNN.dat [more .dat/.bin files of the same calculation]"
+        stop 1
+    end if
+    do i_arg = 1, command_argument_count()
+        call get_command_argument(i_arg, file_name)
+        call pes%read_file(trim(file_name))
+        print '(a)', " read " // trim(file_name)
+    end do
+
+    print '(a, i0, a, i0)', " Z = ", pes%Z, ", N = ", pes%N
+    print '(a, 5(i0, 1x), a)', " grid (Q2, d, eps_f1, eps_f2, alpha_g): ", pes%ng, ""
+    print '(a, i0, a, i0)', " points read: ", pes%n_read, " of ", product(pes%ng)
+    print '(a, f12.4, a)', " E_gs + E_zp = ", pes%E_ref, " MeV"
+    print '(a, i0, a, a)', " n_gh = ", pes%n_gh, ", pairing = ", trim(pes%pairing)
+    print '(a, i0, a, l1)', " files: ", pes%n_files, ", all complete: ", pes%complete
+
+    start = pes%lowest_point()
+    associate (iq => start(1), id => start(2), i1 => start(3), i2 => start(4), ia => start(5))
+        print '(a, 5(i0, 1x))', " lowest point (iq, id, i1, i2, ia): ", start
+        print '(a, f8.3, a, f8.3, a, f7.3, a, f7.3, a, f7.3, a, f10.4, a)', "   Q2 = ", pes%Q2(iq), &
+            " b, d = ", pes%d(iq, id, i1, i2, ia), " fm, eps_f1 = ", pes%eps_f1(i1), ", eps_f2 = ", &
+            pes%eps_f2(i2), ", alpha_g = ", pes%alpha_g(ia), ", E = ", pes%E(iq, id, i1, i2, ia), " MeV"
+    end associate
+
+    ! ------------------------------------------------------------------------------------------
+    ! TODO: immersion method
+    !   pes%E(iq, id, i1, i2, ia)        : E_pot - E_gs - E_zp [MeV] (E_missing = 1000 MeV if not computed)
+    !   pes%computed(iq, id, i1, i2, ia) : .true. if the point is in the .dat file
+    !   start                            : indices of the lowest point (starting point of the water)
+    ! 【日本語】ここに immersion 法を書く.
+    !   水位を start のエネルギーから少しずつ上げ, 各水位で
+    !   「E <= 水位」かつ「隣 (各添字 ±1) が Wet」の点を Wet = 1 にする走査を, 新しい Wet が出なくなるまで繰り返す.
+    ! ------------------------------------------------------------------------------------------
+
+end program immersion

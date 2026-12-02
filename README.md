@@ -141,6 +141,7 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe       # 5. 実行（OPENBLAS
    4. `frldm%calculate_frldm_energy(..., n_quad = 128)`：E_mac を計算します．B_1, B_3 の二重表面積分は，曲率が跳ぶ z_1, z_2 で u 方向の積分区間を分け（`u_breaks`），軸対称性を使って外側の点を 1 列にしています．n_quad = 128 にしているのは，64 では E_mac に d 方向の約 0.1〜0.2 MeV のギザギザが残るためです．
    5. `shell_bcs_calculation_3QS`：同じ形を R_pot/R_a 倍してポテンシャルの形にし，E_shell + E_pair を計算します．振動子基底は軸対称で，ω⊥/ωz = (L_z/2)/R⊥,max，ω⊥²ωz = ω0³ です．形が左右対称なときだけ z の鏡映対称性（1/8 領域）を使います．
 3. **出力**：data/3QS_ZZZ_NNN.txt に 1 形状 1 行で書きます．列は Q2[b], d[fm], α_g, ε_f1, ε_f2, σ1, σ2, B_s, B_1, B_3, E_mac, E_shell, E_pair, E_pot, E_pot − E_gs − E_zp（エネルギーは MeV）です．画面にも同じ点の E_mac, E_s+p, E_pot, 障壁の高さを出します．
+   同じ点を data/3QS_ZZZ_NNN.dat にも書きます（immersion.f90 の入力，下の「Immersion 法」）．
 
 **入力**（namelist `&first_input`，input_first.nml の例）
 
@@ -174,6 +175,39 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe       # 5. 実行（OPENBLAS
 - 1 形状は 1 スレッドで約 3.8 秒です（Z = 110, N = 148，n_gh = 44，OpenBLAS）．内訳は，求積点上のポテンシャル（`on_grid`）約 2.0 秒，行列要素（`quad_matrix`，8 回）約 0.3 秒，対角化（zheev，2 回）約 0.5 秒，B_1, B_3 約 0.35 秒です．参照実装の LAPACK と以前の quad_matrix では約 6.0 秒でした．
 - 90 形状のテスト（4 コア，n_gh = 32，参照実装の LAPACK）は全体で約 230 秒（格子 186 秒 + 基底状態と零点エネルギー約 45 秒）でした．OpenBLAS と dgemm にしてからは，9 形状で 11.5 秒 → 7.5 秒です．格子全体（約 530 万点）は 4 コアで数か月かかるので，スパコンなどで範囲を分けて計算してください．
 - OpenMP は 1 ノードの中だけで効きます．複数ノードを使うときは，`Q2_min, Q2_max` などで範囲を分けた入力を別々のジョブにします．出力ファイル名は核ごとに固定（data/3QS_ZZZ_NNN.txt）なので，ジョブごとに別のディレクトリで実行してください．
+
+### Immersion 法 (immersion.f90)
+
+Immersion 法（PRC 79, 064304 (2009) Sec. III B–E）は，PES を作る main.f90 とは別のプログラム immersion.f90 で行います．main.f90（`shape_type = '3QS'`）が書いた data/3QS_ZZZ_NNN.dat を読んで使います．
+
+```bash
+bash build_immersion.sh                          # immersion.exe を作る（gfortran だけで作れる）
+./immersion.exe data/3QS_110_148.dat             # PES を読む
+./immersion.exe run1/data/3QS_110_148.dat run2/data/3QS_110_148.dat   # 範囲を分けて計算したファイルをまとめて読む
+```
+
+**PES の出力の設定**（`&first_input`）
+
+```
+  pes_format = 'text',   ! 'text'（既定）なら data/3QS_ZZZ_NNN.dat，'binary' なら data/3QS_ZZZ_NNN.bin
+  out_tag = '',          ! 出力ファイル名（.txt と .dat/.bin）の後ろに付ける文字列．例：'_Q2_26-29'
+  overwrite = .false.,   ! .false. なら出力ファイルがすでにあるとき計算の前に止まる
+```
+
+- 格子全体（約 530 万点）だとテキストの .dat は約 600 MB，バイナリの .bin は約 230 MB で，バイナリの方が速く読めます．immersion.exe はファイルの先頭を見て形式を自動で判定します．
+- 範囲を分けたジョブを同じディレクトリで流すときは，ジョブごとに `out_tag` を変えてください．同じ名前のファイルがあると，`overwrite = .true.` にしない限り上書きせずに止まります．
+
+**data/3QS_ZZZ_NNN.dat の形式**（`#` で始まる行はコメント）
+
+- ヘッダ：`Z N n_Q2 n_d n_eps_f1 n_eps_f2 n_alpha_g n_gh pairing E_gs+E_zp[MeV]` の 1 行（格子の大きさは 45 15 15 15 35）．続けて Q2 [b]，ε_f1，ε_f2，α_g の格子の値と，入力範囲 `Q2_min Q2_max d_neck_min d_neck_max eps_f1_min eps_f1_max eps_f2_min eps_f2_max alpha_g_min alpha_g_max` を書きます．
+- 続く行（1 形状 1 行）：`iq id i1 i2 ia Q2[b] d[fm] eps_f1 eps_f2 alpha_g E_pot[MeV] E_pot-E_gs-E_zp[MeV]`
+- 最後の行：`# end n_ok n_skip`．この行がないファイルは途中で止まったジョブのもので，immersion.exe は警告を出します（`pes%complete = .false.`）．
+- `iq, id, i1, i2, ia` は (Q2, d, ε_f1, ε_f2, α_g) の格子の番号（1 から）です．d の格子は (Q2, ε_f1, ε_f2, α_g) ごとに違い，`id = 1` が首の一番太い形です．隣の点は番号を ±1 した点です．
+- 非物理的な形や入力範囲の外の点は書かれません．
+- .bin は同じ内容のバイナリ（stream）です．先頭 8 バイトが `3QSPES01` で，1 形状は `iq id i1 i2 ia`（整数）と `d E_pot E_pot-E_gs-E_zp`（倍精度），最後は `-1 n_ok n_skip` です．
+- 複数のファイルを読むとき，核，格子（大きさと値），n_gh，pairing，E_gs + E_zp のどれかが違うと immersion.exe は止まります．
+
+**読み込み**（pes_reader_mod.f90）：`pes%E(iq, id, i1, i2, ia)` に E_pot − E_gs − E_zp，`pes%computed(...)` に点があるかどうかが入ります．ファイルにない点は `E = E_missing`（1000 MeV）なので，immersion では水が入らない壁になります．`pes%lowest_point()` は一番低い点の番号を返します．
 
 ### FRDM2012 の表の形でまとめて計算する
 
