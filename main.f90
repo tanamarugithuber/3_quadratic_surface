@@ -333,6 +333,8 @@ contains
         !   3. three_QS_shape_from -> shape (surface_shape) -> FRLDM macroscopic energy
         !   4. shell_bcs_calculation_3QS -> E_shell + E_pair;  E_pot = E_mac + E_s+p
         ! Results are written to data/3QS_ZZZ_NNN.txt (one line per physical grid point).
+        ! The same points are written to data/3QS_ZZZ_NNN.dat with their grid indices
+        ! (iq, id, i1, i2, ia) for the immersion program (immersion.f90).
         ! use_grid is not available for 3QS (grid_mod builds epsilon shapes); no zero-point energy.
         !
         ! OpenMP: the grid points are independent, so the loop runs in parallel over the points
@@ -372,6 +374,7 @@ contains
         logical, allocatable :: ok_init(:)
         real(dp) :: Q2_fm2, t_start
         integer :: iq, i1, i2, ia, id, ierr, n_ok, n_skip, unit_out, ios_out, n_pts, j, jb, m, b0, nb, n_thr
+        integer :: unit_dat, ios_dat             ! data/3QS_ZZZ_NNN.dat (input of immersion.f90)
         integer :: n_done, n_step                ! progress: (point, d_neck) pairs done in the block
         character(8) :: z_str, n_str
 
@@ -392,6 +395,22 @@ contains
             write(unit_out, '(a)') "#  Q2[b]   d[fm]  alpha_g  eps_f1  eps_f2     sigma1     sigma2" // &
                 "       B_s       B_1       B_3     E_mac[MeV]  E_shell[MeV]   E_pair[MeV]    E_pot[MeV]" // &
                 "  E_pot-E_gs-E_zp[MeV]"
+        end if
+        ! PES for the immersion program: grid indices + coordinates + energies, one line per
+        ! computed shape. Points that are not written (unphysical shapes, outside the input
+        ! ranges) are treated as dry walls by immersion.f90.
+        ! 【日本語】immersion.f90 が読む PES. 格子の番号 (iq, id, i1, i2, ia) と座標, エネルギーを
+        !         1 形状 1 行で書く. 書かれない点 (非物理的な形, 入力範囲の外) は immersion 側で壁になる.
+        open(newunit=unit_dat, file="data/3QS_"//trim(z_str)//"_"//trim(n_str)//".dat", status="replace", &
+            action="write", iostat=ios_dat)
+        if (ios_dat /= 0) then
+            write(*,*) "warning: cannot open data/3QS_"//trim(z_str)//"_"//trim(n_str)//".dat (no data directory?)"
+        else
+            write(unit_dat, '(a, i0, a, i0)') "# 3QS PES for immersion.f90: Z = ", Z, ", N = ", N
+            write(unit_dat, '(a)') "# Z N n_Q2 n_d n_eps_f1 n_eps_f2 n_alpha_g E_gs+E_zp[MeV]"
+            write(unit_dat, '(7i6, f16.6)') Z, N, size(Q2), n_d, size(eps_f1), size(eps_f2), size(alpha_g), E_ref
+            write(unit_dat, '(a)') "#  iq  id  i1  i2  ia    Q2[b]    d[fm]  eps_f1  eps_f2 alpha_g" // &
+                "      E_pot[MeV]  E_pot-E_gs-E_zp[MeV]"
         end if
 
         ! (Q2, eps_f1, eps_f2, alpha_g) points inside the input ranges, in the serial loop order
@@ -522,14 +541,19 @@ contains
                         if (ios_out == 0) write(unit_out, '(f9.3, f8.3, 3f8.3, 2f11.5, 3f10.6, 4f14.4, f20.4)') &
                             Q2_fm2 / 100.0_dp, d_blk(id, jb), alpha_g(ia), eps_f1(i1), eps_f2(i2), &
                             r(1), r(2), r(3), r(4), r(5), r(6), r(7), r(8), r(6) + r(9), r(6) + r(9) - E_ref
+                        if (ios_dat == 0) write(unit_dat, '(5i4, f10.4, f9.4, 3f8.3, f16.6, f22.6)') &
+                            iq, id, i1, i2, ia, Q2_fm2 / 100.0_dp, d_blk(id, jb), eps_f1(i1), eps_f2(i2), &
+                            alpha_g(ia), r(6) + r(9), r(6) + r(9) - E_ref
                     end associate
                 end do
             end do
             if (ios_out == 0) flush(unit_out)
+            if (ios_dat == 0) flush(unit_dat)
             deallocate(d_blk, s1_blk, s2_blk, ok_init, st_blk, r_blk)
         end do
         three_QS_verbose = .true.
         if (ios_out == 0) close(unit_out)
+        if (ios_dat == 0) close(unit_dat)
         print '(a, i0, a, i0, a)', " 3QS grid: ", n_ok, " shapes computed, ", n_skip, " unphysical points skipped"
         !$ print '(a, f10.1, a)', " 3QS grid: wall time ", omp_get_wtime() - t_start, " s"
     end subroutine run_3QS_grid
