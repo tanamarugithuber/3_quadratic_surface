@@ -5,7 +5,6 @@ module frldm_mod
     use nucleus_mod, only: nucleus_property
     use grid_mod, only: grid_type
     use shape_mod, only: surface_shape, u_quadrature
-    use hockney_mod, only: hockney_coulomb, hockney_yukawa, hockney_exp
     implicit none
     private
 
@@ -222,80 +221,10 @@ module frldm_mod
         ! end subroutine calculate_b_1_b_3
 
         subroutine calculate_b_1_b_3(this, nucleus,g_mod)
-            !$ use omp_lib
-            implicit none
             class(frldm_variables), intent(inout) :: this
             type(nucleus_property), intent(in) :: nucleus
             type(grid_type), intent(in) :: g_mod
-            
-            integer :: i, j, k, l,m,n,o,p,q
-            integer :: n_max
-            real(dp) :: denominator1 
-            real(dp) :: denominator3
-            real(dp) :: a_Yukawa_inv = 1.0_dp / a_Yukawa
-            real(dp) :: a_den_inv = 1.0_dp / a_den
-            real(dp) :: B1_sum, B3_sum
-            real(dp), allocatable :: pi_rho(:)
-            real(dp), allocatable :: pi_rho3d(:,:,:)
-            real(dp), allocatable :: W_1(:,:,:), W_3(:,:,:)
-            print *, "Calculating B_1 and B_3 for the FRLDM..."
-
-            denominator1 = 8.0_dp * pi**2 * nucleus%R0**2 * a_Yukawa**4
-            denominator3 = 32.0_dp * pi**2 * nucleus%R0**5
-            ! allocate(this%B_1pot_y(g_mod%n_points))
-            ! allocate(this%B_3pot_y(g_mod%n_points))
-            ! allocate(this%B_3pot_c(g_mod%n_points))
-            allocate(this%B_1pot_y3d(g_mod%n_x_points, g_mod%n_y_points, g_mod%n_z_points))
-            allocate(this%B_3pot_y3d(g_mod%n_x_points, g_mod%n_y_points, g_mod%n_z_points))
-            allocate(this%B_3pot_c3d(g_mod%n_x_points, g_mod%n_y_points, g_mod%n_z_points))
-
-
-
-
-            ! call CG_method_helmholtz_EQ(pi_rho, this%B_1pot_y, g_mod%n_x_points, g_mod%h_x, a_Yukawa_inv)
-            ! call CG_method_helmholtz_EQ(pi_rho, this%B_3pot_y, g_mod%n_x_points, g_mod%h_x, a_den_inv)
-            ! call CG_method_poisson(g_mod%density_index, this%B_3pot_c, g_mod%n_x_points, g_mod%h_x)
-
-            ! Yukawa and Coulomb potentials of the sharp-surface density by Hockney's method
-            ! (free-space FFT convolution, exact boundary condition at infinity).
-            ! These replace CG_method_helmholtz_EQ3D / CG_method_poisson3D, which imposed a
-            ! Dirichlet condition on the box, and the O(N^2) double sum over B_1exp / B_3exp.
-            ! density_index3D is constant in each cell (smooth = .false.).
-            !   B_1 kernel: (2 - r/a) exp(-r/a) / (r/a) = 2a exp(-r/a)/r - exp(-r/a)
-            !   B_3 kernel: 1/r - (1 + r/(2a)) exp(-r/a)/r = 1/r - exp(-r/a)/r - exp(-r/a)/(2a)
-            ! Both parts of each kernel use the same cell-averaged quadrature, so their large
-            ! cancellation (the kernels integrate to zero in the bulk) is not spoiled.
-            ! 【日本語】格子 + Hockney 法による B_1, B_3 (use_grid のときの検算用).
-            !   B_1 = A^(-2/3) / (8 pi^2 r0^2 a^4) int int (2 - sigma/a) e^(-sigma/a) / (sigma/a)   (式 71)
-            !   B_3 = 15 A^(-5/3) / (32 pi^2 r0^5) int int [1 - (1 + sigma/(2 a_den)) e^(-sigma/a_den)] / sigma
-            !                                                                                     (式 72)
-            !   sigma = |r - r'|, 積分は核の内部 (density_index3D = 1) について d^3r d^3r'.
-            ! B1_sum, B3_sum が二重積分, denominator1, denominator3 がその前の係数.
-            allocate(W_1(g_mod%n_x_points, g_mod%n_y_points, g_mod%n_z_points))
-            allocate(W_3(g_mod%n_x_points, g_mod%n_y_points, g_mod%n_z_points))
-            call hockney_yukawa(g_mod%density_index3D, g_mod%h_x, a_Yukawa, this%B_1pot_y3d)
-            call hockney_exp(g_mod%density_index3D, g_mod%h_x, a_Yukawa, W_1)
-            call hockney_yukawa(g_mod%density_index3D, g_mod%h_x, a_den, this%B_3pot_y3d)
-            call hockney_exp(g_mod%density_index3D, g_mod%h_x, a_den, W_3)
-            call hockney_coulomb(g_mod%density_index3D, g_mod%h_x, this%B_3pot_c3d)
-
-            B1_sum = sum((2.0_dp * a_Yukawa * this%B_1pot_y3d - W_1) * g_mod%density_index3D) * g_mod%dV
-            B3_sum = sum((this%B_3pot_c3d - this%B_3pot_y3d - 0.5_dp * a_den_inv * W_3) &
-                         * g_mod%density_index3D) * g_mod%dV
-
-            this%B_1 = B1_sum / denominator1 * nucleus%A**(-2.0_dp / 3.0_dp)
-            this%B_3 = B3_sum / denominator3 * 15.0_dp * nucleus%A**(-5.0_dp / 3.0_dp)
-
-            ! deallocate(pi_rho)
-            ! deallocate(this%B_1pot_y)
-            ! deallocate(this%B_3pot_y)
-            ! deallocate(this%B_3pot_c)
-            deallocate(this%B_1pot_y3d)
-            deallocate(this%B_3pot_y3d)
-            deallocate(this%B_3pot_c3d)
-            deallocate(W_1, W_3)
-            print *, "B_1 and B_3 calculated."
-
+            error stop "Grid/Hockney FRLDM is disabled in nbas-calculation; use surface integrals."
         end subroutine calculate_b_1_b_3
 
         subroutine calculate_frldm_energy(this, nucleus, shape, E_frldm, g_mod, n_quad)

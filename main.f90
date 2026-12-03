@@ -923,18 +923,8 @@ contains
 
         ! macroscopic part
         frldm%verbose = .false.
-        if (use_grid) then
-            g_mod%h_x = h
-            g_mod%h_y = h
-            g_mod%h_z = h
-            g_mod%n_times = n_times
-            call g_mod%initialize_grid(nucleus)
-            allocate(g_mod%density_index3D(g_mod%n_x_points, g_mod%n_y_points, g_mod%n_z_points))
-            call g_mod%inside_outside_nucleus3D(nucleus, g_mod%density_index3D)
-            call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm, g_mod)
-        else
-            call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm)
-        end if
+        if (use_grid) error stop "use_grid is unavailable in nbas-calculation"
+        call frldm%calculate_frldm_energy(nucleus, shape, frldm%E_frldm)
 
         ! microscopic part
         call shell_bcs_calculation(nucleus, mv, res, n_gh, trim(pairing))

@@ -1,22 +1,7 @@
 #!/bin/bash
-# FRLDM + Shell + pairing (main.exe). Needs FFTW3 and LAPACK/BLAS (OpenBLAS recommended).
-# FFTW3 の include 先が標準以外なら FFTW_INC (と FFTW_LIB) で指定:
-#   FFTW_INC=/opt/fftw/include FFTW_LIB=/opt/fftw/lib ./build.sh
+# FRLDM + Shell + pairing (surface integrals; LAPACK/BLAS only).
 set -e
 
-if [ -z "$FFTW_INC" ]; then
-    FFTW_INC=$(pkg-config --variable=includedir fftw3 2>/dev/null || true)
-    [ -n "$FFTW_INC" ] || FFTW_INC=/usr/include
-fi
-if [ ! -f "$FFTW_INC/fftw3.f03" ]; then
-    echo "error: $FFTW_INC/fftw3.f03 が見つかりません (FFTW3 の開発用パッケージが必要)" >&2
-    echo "  Ubuntu/Debian: sudo apt install libfftw3-dev liblapack-dev" >&2
-    echo "  Fedora/RHEL  : sudo dnf install fftw-devel lapack-devel" >&2
-    echo "  macOS        : brew install fftw lapack" >&2
-    echo "  MSYS2        : pacman -S mingw-w64-x86_64-fftw mingw-w64-x86_64-lapack" >&2
-    echo "  別の場所にある場合: FFTW_INC=<fftw3.f03 のあるディレクトリ> ./build.sh" >&2
-    exit 1
-fi
 # BLAS/LAPACK: an optimised library (OpenBLAS) is used if it is installed, otherwise the
 # reference LAPACK + BLAS. Override with LAPACK_LIBS, e.g. LAPACK_LIBS="-lmkl_rt" ./build.sh
 #   OpenBLAS の入れ方  Ubuntu/Debian: sudo apt install libopenblas-dev
@@ -33,8 +18,7 @@ if [ -z "$LAPACK_LIBS" ]; then
     fi
 fi
 echo "BLAS/LAPACK: $LAPACK_LIBS"
-LIBS="-lfftw3 $LAPACK_LIBS"
-[ -n "$FFTW_LIB" ] && LIBS="-L$FFTW_LIB $LIBS"
+LIBS="$LAPACK_LIBS"
 
 rm -f *.mod
 rm -f *.exe
@@ -47,7 +31,6 @@ $FC -c constant_mod.f90
 $FC -c nucleus_mod.f90
 $FC -c shape_mod.f90
 $FC -c grid_mod.f90
-$FC -I"$FFTW_INC" -c calculate_potential_hockney.f90
 $FC -c frldm_mod.f90
 $FC -c micro_constant_mod.f90
 $FC -c ho_basis_mod.f90
@@ -62,7 +45,6 @@ $FC \
     nucleus_mod.o \
     shape_mod.o \
     grid_mod.o \
-    calculate_potential_hockney.o \
     frldm_mod.o \
     micro_constant_mod.o \
     ho_basis_mod.o \
