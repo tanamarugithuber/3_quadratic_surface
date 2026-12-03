@@ -1,3 +1,5 @@
+> **nbas-calculation ブランチ:** FFTW3 非依存の表面積分版です。`bash build.sh` には gfortran と BLAS/LAPACK が必要です。`use_grid=.false.` を使用してください。Hockney 関連ソースと旧比較テストは `not use/` に退避済みです。以下の旧 FFT テストの説明は参考資料であり、通常ビルドの手順ではありません。
+
   # MACROSCOPIC-MICROSCOPIC法
 
 ## 概要
@@ -28,7 +30,7 @@ main は 1 つの原子核について，次の 2 通りの計算ができます
 手元の PC で使うときの手順（Ubuntu/Debian の例）：
 
 ```bash
-sudo apt install gfortran libfftw3-dev libopenblas-dev   # 1. 必要なパッケージ（OpenBLAS を推奨）
+sudo apt install gfortran libopenblas-dev   # 1. 必要なパッケージ（OpenBLAS を推奨）
 git pull                                                  # 2. 最新のコードを取り込む
 bash build.sh                                             # 3. main.exe を作る
 #    最初に "BLAS/LAPACK: ... -lopenblas" と出れば OpenBLAS が使われている
@@ -37,10 +39,10 @@ mkdir -p data                                             # 4. 結果を書く�
 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe       # 5. 実行（OPENBLAS_NUM_THREADS=1 を必ず付ける）
 ```
 
-- コンパイラは `gfortran -O2 -fopenmp` です．FFTW3 の include 先が標準以外なら `FFTW_INC=<fftw3.f03 のあるディレクトリ> FFTW_LIB=<ライブラリのディレクトリ> bash build.sh` とします．
-- 足りないパッケージは build.sh のエラーメッセージに出ます（Ubuntu/Debian なら `sudo apt install gfortran libfftw3-dev libopenblas-dev`）．
+- コンパイラは `gfortran -O2 -fopenmp` です。このブランチの通常ビルドに FFTW3 は不要です。
+- 足りないパッケージは build.sh のエラーメッセージに出ます（Ubuntu/Debian なら `sudo apt install gfortran libopenblas-dev`）．
 - BLAS/LAPACK は，OpenBLAS が入っていればそれを，なければ参照実装（`-llapack -lblas`）を使います．使ったライブラリは build.sh の最初に `BLAS/LAPACK: ...` と表示されます．別のライブラリ（MKL など）を使うときは `LAPACK_LIBS="-lmkl_rt" bash build.sh` のように指定します．参照実装だと対角化（zheev）と行列要素（quad_matrix の dgemm）が数倍遅くなります．
-- build.sh は前回の `*.mod`，`*.o`，`*.exe` を消してから，依存の順（constant_mod → nucleus_mod → shape_mod → grid_mod → calculate_potential_hockney → frldm_mod → micro_constant_mod → ho_basis_mod → potential_gh_mod → shell_bcs_mod → zero_point_mod → three_QS_calculation_mod → main）にコンパイルします．
+- build.sh は前回の `*.mod`，`*.o`，`*.exe` を消してから，依存の順（constant_mod → nucleus_mod → shape_mod → grid_mod → frldm_mod → micro_constant_mod → ho_basis_mod → potential_gh_mod → shell_bcs_mod → zero_point_mod → three_QS_calculation_mod → main）にコンパイルします．
 - 実行時のスレッド数は `OMP_NUM_THREADS` で決まります．build.sh の中の `export OMP_NUM_THREADS=4` はビルド中だけ有効なので，実行するときに `OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe` のように指定してください．`OPENBLAS_NUM_THREADS=1` は，OpenMP のスレッドの中で OpenBLAS がさらにスレッドを作って CPU を取り合うのを防ぎます（3QS のテストで約 1 割速くなりました）．
 - 結果は実行したディレクトリの `data/` に書きます．`data/` がないと警告を出して書きません（計算はします）．
 
@@ -87,7 +89,7 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 ./main.exe       # 5. 実行（OPENBLAS
   eps2 = 0.22, gamma_deg = 0.0, eps3 = 0.0, eps4 = -0.05, eps6 = 0.04,
   pairing = 'LN',          ! 'LN'（既定，FRDM2012）または 'BCS'
   n_gh = 44,               ! 一粒子問題の Gauss-Hermite 点数（各軸）
-  use_grid = .false.,      ! .true. で B_1, B_3 を格子 + Hockney 法で計算（検算用）
+  use_grid = .false.,      ! .false. 必須（ε形状では .true. はエラー）
   h = 0.5, n_times = 3,    ! そのときの格子間隔 [fm] と箱の大きさ
   search = .false.,        ! 基底状態の探索
   search_method = 'pattern', ! 'pattern'（(ε2, ε3, ε4, ε6) の離散最小化）または 'grid'
@@ -273,8 +275,6 @@ graph TD;
     shape_mod.f90-->grid_mod.f90;
     grid_mod.f90-->frldm_mod.f90;
     shape_mod.f90-->frldm_mod.f90;
-    calculate_potential_hockney.f90-->frldm_mod.f90;
-    constant_mod.f90-->calculate_potential_hockney.f90;
     constant_mod.f90-->ho_basis_mod.f90;
     shape_mod.f90-->potential_gh_mod.f90;
     nucleus_mod.f90-->micro_constant_mod.f90;
@@ -293,7 +293,7 @@ graph TD;
 ```
 
 - 形状：shape_mod（FRDM の ε パラメータの形と 3QS の形）を FRLDM と一粒子ポテンシャルの両方で使います．3QS のパラメータ (Q2, d, α_g, ε_f1, ε_f2) から a_i, k_i, l_i, z_i を求めるのは three_QS_calculation_mod です．
-- FRLDM：frldm_mod が B_1, B_3 を形の表面積分で計算します（`use_grid` のときは grid_mod + calculate_potential_hockney）．
+- FRLDM：frldm_mod が B_1, B_3 を形の表面積分で計算します（このブランチでは表面積分のみ）．
 - Shell+pairing：ho_basis_mod（三軸変形 HO 基底）と potential_gh_mod（求積点上の V1, VC）で一粒子準位を求め，shell_bcs_mod でシェル補正と対補正を計算します．
 - 零点エネルギー：zero_point_mod が慣性とかたさから E_zp を計算します．形をずらした E_pot は main の `add_zero_point` が集めます．
 - main がすべてを呼んで合計します．
@@ -308,7 +308,6 @@ graph TD;
     ho_basis_mod.f90-->test_ho_basis.f90;
     ho_basis_mod.f90-->test_potential_gh.f90;
     potential_gh_mod.f90-->test_potential_gh.f90;
-    calculate_potential_hockney.f90-->test_hockney.f90;
     shell_bcs_mod.f90-->test_shell_bcs.f90;
     zero_point_mod.f90-->test_zero_point.f90;
     three_QS_calculation_mod.f90-->test_3QS_bruteforce.f90;
@@ -347,11 +346,11 @@ gfortran -O2 constant_mod.f90 shape_mod.f90 test_shape.f90 -o test_shape.exe
 
 - B_1, B_3 は二重体積積分を Gauss の定理で二重表面積分 −∮∮(dS·dS′) g(|r−r′|) に直して計算します（∇²g が元の核）．B_1 は g = −a² e^{−σ/a}，B_3 は g = a[s/2 − e^{−s}/2 + 2(1 − e^{−s})/s]（s = σ/a）です．
 - B_3 の被積分関数は滑らかで，球で 1e−10 の精度です．B_1 は σ = 0 の折れ目のため誤差が n^{−3} で減るので，n と 3n/2 の 2 点から Richardson 外挿します（球で 3e−5）．1 回の計算は約 2 秒です．
-- 格子 + Hockney 法（`g_mod` を渡したとき）も残してあります．表面のセルを体積比で扱うので B_3 は格子間隔 0.4 fm で 1e−3 まで合いますが，B_1 は表面がぼやける分だけ O(h) 小さく出ます（¹⁶O，h = 0.5 fm で 5%）．
+- このブランチでは格子 + Hockney 法は無効です。表面積分を使用してください。
 - B_W = 1（基底状態の一体形状）としています．
 
 ```bash
-gfortran -O2 -fopenmp -I/usr/include constant_mod.f90 nucleus_mod.f90 shape_mod.f90 grid_mod.f90 calculate_potential_hockney.f90 frldm_mod.f90 test_frldm.f90 -lfftw3 -o test_frldm.exe
+# 旧比較テストは not use/test_frldm.f90 に退避（通常ビルド対象外）
 ./test_frldm.exe
 ```
 
@@ -419,7 +418,7 @@ Hockney 法で，クーロン ∫ρ/|r−r′|，湯川 ∫ρ e^{−|r−r′|/a
 - メモリは格子の 8 倍です．FFTW3 が必要です．
 
 ```bash
-gfortran -O2 -fopenmp -I/usr/include constant_mod.f90 calculate_potential_hockney.f90 test_hockney.f90 -lfftw3 -o test_hockney.exe
+gfortran -O2 -fopenmp -I/usr/include constant_mod.f90 'not use/calculate_potential_hockney.f90' 'not use/test_hockney.f90' -lfftw3 -o test_hockney.exe
 ./test_hockney.exe
 ```
 
