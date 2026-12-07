@@ -1,6 +1,6 @@
 &first_input
   Z = 110, N = 148,
-  shape_type = '3QS'
+  shape_type = 'epsilon'
   pairing = 'LN',
   n_gh = 44
   ! 3QS grid ranges (Q2 in b, d_neck in fm). Narrow them: the full grid has ~5 million shapes.

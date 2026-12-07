@@ -103,7 +103,7 @@ module shell_bcs_mod
 
     contains
 
-        subroutine shell_bcs_calculation(nucleus, mv, res, n_gh, pairing)
+        subroutine shell_bcs_calculation(nucleus, mv, res, n_gh, pairing,basis_shells)
             !---------------------------
             ! shell + pairing correction of the nucleus at the deformation
             ! (nucleus%epsilon2, nucleus%gamma_deg, nucleus%epsilon3, nucleus%epsilon4, nucleus%epsilon6).
@@ -126,10 +126,16 @@ module shell_bcs_mod
             integer, intent(in), optional :: n_gh
             character(*), intent(in), optional :: pairing
 
+            integer, intent(in), optional :: basis_shells
+            integer :: nbas
+
             real(dp) :: eps, gam
             integer :: ngh
             logical :: use_ln
             type(epsilon_shape) :: shape
+
+            nbas = nint(N_bas)
+            if (present(basis_shells)) nbas = basis_shells
 
             ngh = 44
             if (present(n_gh)) ngh = n_gh
@@ -145,7 +151,7 @@ module shell_bcs_mod
             ! epsilon shape of radius R_pot and the Nilsson (eps, gamma) oscillator frequencies
             shape = epsilon_shape_from(mv%R_pot, eps, gam, nucleus%epsilon3, nucleus%epsilon4, nucleus%epsilon6)
             ! the octant filling needs the z reflection, which eps3 /= 0 breaks
-            call shell_bcs_core(nucleus, mv, res, ngh, use_ln, frequencies_from_eps_gamma(mv%hbar_omega0, eps, gam), &
+            call shell_bcs_core(nucleus, mv, res, ngh, nbas, use_ln, frequencies_from_eps_gamma(mv%hbar_omega0, eps, gam), &
                                 shape, nucleus%epsilon3 == 0.0_dp)
         end subroutine shell_bcs_calculation
 
@@ -190,7 +196,7 @@ module shell_bcs_mod
             z_sym = abs(shape%z_max + shape%z_min) < tol .and. abs(shape%l(3)) < tol &
                     .and. abs(shape%a(1) - shape%a(2)) < tol .and. abs(shape%k(1) - shape%k(2)) < 1.0e-10_dp
 
-            call shell_bcs_core(nucleus, mv, res, ngh, use_ln, frequencies_from_3QS(mv%hbar_omega0, shape), &
+            call shell_bcs_core(nucleus, mv, res, ngh, nint(N_bas), use_ln, frequencies_from_3QS(mv%hbar_omega0, shape), &
                                 shape, z_sym)
         end subroutine shell_bcs_calculation_3QS
 
@@ -224,7 +230,7 @@ module shell_bcs_mod
             hw(2) = hw(1)
         end function frequencies_from_3QS
 
-        subroutine shell_bcs_core(nucleus, mv, res, ngh, use_ln, hw, shape, z_sym)
+        subroutine shell_bcs_core(nucleus, mv, res, ngh, nbas, use_ln, hw, shape, z_sym)
             !---------------------------
             ! common part of shell_bcs_calculation (epsilon) and shell_bcs_calculation_3QS:
             ! basis with frequencies hw(3), potentials of shape (radius R_pot) on the Gauss-Hermite
@@ -237,7 +243,7 @@ module shell_bcs_mod
             type(nucleus_property), intent(in) :: nucleus
             type(microscopic_variables), intent(in) :: mv
             type(shell_bcs_result), intent(out) :: res
-            integer, intent(in) :: ngh
+            integer, intent(in) :: ngh, nbas
             logical, intent(in) :: use_ln, z_sym
             real(dp), intent(in) :: hw(3)
             class(surface_shape), intent(in) :: shape
@@ -252,7 +258,7 @@ module shell_bcs_mod
             !---------------------------
             ! basis, shape and potentials on the Gauss-Hermite points
             !---------------------------
-            call basis%initialize(hw, nint(N_bas), ngh)
+            call basis%initialize(hw, nbas, ngh)
             ns = basis%n_states
             call q%initialize(shape, a_pot, 8, 16, 8)
             xg = basis%b(1) * basis%xi
